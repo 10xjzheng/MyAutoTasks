@@ -234,8 +234,24 @@ var WeChat = (function () {
   function mcnLogin() { return mcnPage() ? firstMcnAccount() : null; }
   function mcnDone() {
     if (expired()) return null;
-    var node = id('pil').packageName(app).findOnce();
-    return node ? node.parent() : null;
+    // 与布局分析生成的选择器保持一致，不额外限制控件包名。
+    var node = id('pil').findOnce(), parentError = null;
+    if (node) {
+      try {
+        var parent = node.parent();
+        if (parent) return parent;
+      } catch (error) {
+        if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+        parentError = error;
+      }
+    }
+    // 仅在“已登录”页面用文字兜底，避免误点其他页面的“完成”。
+    if (hasText('已登录')) {
+      var done = label('完成');
+      if (done) return done;
+    }
+    if (parentError) throw parentError;
+    return null;
   }
   function mcnDoneOrExpired() { return expired() || mcnDone(); }
 

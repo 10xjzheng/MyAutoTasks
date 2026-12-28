@@ -100,6 +100,7 @@ function simulate(options) {
         (options.headerDesc ? type === 'descContains' : type === 'textContains')) return node('机构标题');
     if (screen === 'mcnList' && type === 'textContains' &&
         (value === '创建新MCN账号' || value === '取消登录')) return node(value);
+    if (screen === 'mcnComplete' && options.doneTextFallback && type === 'textContains' && value === '已登录') return node('已登录');
     if (options.missingWhenHidden && hidden && value === '发现') return null;
     if (options.failVerification && screen === 'auth' && clicks.some(x => x[1] === '允许')) throw Error('授权节点读取失败');
     if (options.errorOnVisibleScan && !scanErrorThrown && screen === 'discover' && value === '扫一扫' && activeWindow) {
@@ -118,6 +119,7 @@ function simulate(options) {
     if (type === 'desc' || type === 'descContains') return null;
     if (type === 'id') {
       if (screen === 'mcnComplete' && value === 'pil') {
+        if (options.doneIdMissing) return null;
         return {
           parent() {
             doneParentReads++;
@@ -135,18 +137,21 @@ function simulate(options) {
     if (type === 'text') {
       if (screen === 'home' && value === '发现') return node('发现');
       if (screen === 'discover' && value === '扫一扫') return node('扫一扫');
+      if (screen === 'mcnComplete' && (options.doneTextFallback || options.unrelatedDoneText) && value === '完成') return node('完成');
     }
     return null;
   }
 
   function selector(type, value) {
     let requiredText = null;
+    let scoped = false;
     return {
       kind: type, value,
-      packageName(pkg) { assert.strictEqual(pkg, wx); return this; },
+      packageName(pkg) { assert.strictEqual(pkg, wx); scoped = true; return this; },
       boundsInside() { return this; },
       text(value) { requiredText = value; return this; },
       findOnce() {
+        if (type === 'id' && value === 'pil') assert.strictEqual(scoped, false, '应使用布局分析的原始 ID 查询');
         if (screen === 'mcnList' && type === 'className' && value === 'android.widget.TextView' && requiredText === 'MCN账号') {
           if (options.markerQueryFails) throw Error('MCN节点不可用');
           return options.noAccount ? null : node('MCN账号', 0);
@@ -476,6 +481,20 @@ assert.deepStrictEqual(mcnTimeout.clicks.map(x => x[1]), ['发现', '扫一扫',
 const noDoneParent = simulate({qrType: 'mcn', doneParentMissing: true});
 assert(noDoneParent.statuses.includes('未找到“完成”，请检查'));
 assert.deepStrictEqual(noDoneParent.clicks.map(x => x[1]), ['发现', '扫一扫', '头像']);
+
+for (const options of [
+  {doneIdMissing: true, doneTextFallback: true},
+  {doneParentMissing: true, doneTextFallback: true},
+  {doneParentThrows: true, doneTextFallback: true}
+]) {
+  const fallback = simulate({...options, qrType: 'mcn'});
+  assert.strictEqual(fallback.screen, 'mcnDone');
+  assert.deepStrictEqual(fallback.clicks.map(x => x[1]), ['发现', '扫一扫', '头像', '完成']);
+}
+
+const unrelatedDone = simulate({qrType: 'mcn', doneIdMissing: true, unrelatedDoneText: true});
+assert(unrelatedDone.statuses.includes('未找到“完成”，请检查'));
+assert.deepStrictEqual(unrelatedDone.clicks.map(x => x[1]), ['发现', '扫一扫', '头像']);
 
 const doneParentError = simulate({qrType: 'mcn', doneParentThrows: true});
 assert(doneParentError.statuses.some(s => s.includes('读取“完成”失败') && s.includes('完成控件读取失败')));
