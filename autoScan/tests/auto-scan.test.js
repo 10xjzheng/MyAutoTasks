@@ -20,6 +20,7 @@ function simulate(options) {
   let activeWindow = null;
   let status = '';
   let scanAt = 0;
+  let mcnLoginAt = 0;
   let pauseAt = null;
   let resumed = false;
   let triggered = false;
@@ -40,10 +41,12 @@ function simulate(options) {
     return !options.overlayBlocks || !activeWindow;
   }
 
-  function node(name) {
+  function node(name, index) {
+    const top = name === '机构登录' ? (index === -1 ? -500 : index === 2 ? 2500 : index === 0 ? 400 : 800) : 1900;
     return {
       clickable: () => true,
-      bounds: () => ({centerX: () => 540, centerY: () => 2200}),
+      bounds: () => ({top, bottom: top + 100, left: 100, right: 900,
+        centerX: () => 540, centerY: () => top + 50}),
       click() {
         assert(hidden && !touchable, '点击前悬浮窗未收起');
         if (options.failClick && name === '发现') throw Error('点击失败');
@@ -51,6 +54,8 @@ function simulate(options) {
         if (name === '发现') screen = 'discover';
         if (name === '扫一扫') { screen = 'scanning'; scanAt = now; }
         if (name === '允许' && !options.clickStays) screen = 'done';
+        if (name === '机构登录') {clicks[clicks.length - 1].push(index); screen = 'mcnPending'; mcnLoginAt = now;}
+        if (name === '已完成') screen = 'mcnDone';
         return true;
       },
       parent: () => null
@@ -81,6 +86,7 @@ function simulate(options) {
     if (type === 'text') {
       if (screen === 'home' && value === '发现') return node('发现');
       if (screen === 'discover' && value === '扫一扫') return node('扫一扫');
+      if (screen === 'mcnComplete' && value === '已完成') return node('已完成');
     }
     return null;
   }
@@ -89,7 +95,15 @@ function simulate(options) {
     return {
       packageName(pkg) { assert.strictEqual(pkg, wx); return this; },
       boundsInside() { return this; },
-      findOnce() { return lookup(type, value); }
+      findOnce() { return lookup(type, value); },
+      find() {
+        let nodes = [];
+        if (screen === 'mcnList' && value === '机构登录' &&
+            (options.mcnDesc ? type === 'desc' : type === 'text')) {
+          nodes = [node('机构登录', 1), node('机构登录', -1), node('机构登录', 2), node('机构登录', 0)];
+        }
+        return {size: () => nodes.length, get: i => nodes[i]};
+      }
     };
   }
 
@@ -140,7 +154,8 @@ function simulate(options) {
     if (hidden && options.exitDuringHidden && !triggered) {
       triggered = true; activeWindow.exitButton.handler();
     }
-    if (screen === 'scanning' && now - scanAt >= 4000) screen = 'auth';
+    if (screen === 'scanning' && now - scanAt >= 4000) screen = options.action === 'mcn' ? 'mcnList' : 'auth';
+    if (screen === 'mcnPending' && !options.noMcnDone && now - mcnLoginAt >= 4000) screen = 'mcnComplete';
     if (options.pauseBeforeDiscovery && !triggered && status === '正在进入发现…' && activeWindow && !hidden) {
       triggered = true;
       pauseAt = now;
@@ -152,6 +167,9 @@ function simulate(options) {
       pauseClicks = clicks.length;
       activeWindow.pauseButton.handler();
       if (options.changePageWhilePaused) screen = 'changed';
+    } else if (options.pauseAtMcn && !triggered && status === '等待扫码及机构登录…' && activeWindow && !hidden) {
+      triggered = true; pauseAt = now; pauseClicks = clicks.length;
+      activeWindow.pauseButton.handler();
     }
     if (pauseAt !== null && !resumed && !hidden) {
       assert(activeWindow, '暂停期间控制按钮不可见');
@@ -191,7 +209,7 @@ function simulate(options) {
     },
     floaty: {rawWindow: makeWindow},
     ui: {run(fn) { assert(!lock.held, '持锁时更新界面'); return fn(); }},
-    hamibot: {exit() {throw Error('用户退出');}},
+    hamibot: {env: options.action ? {action: options.action} : {}, exit() {throw Error('用户退出');}},
     console: {show(){}, error: s => toasts.push(s)},
     toast: s => toasts.push(s),
     sleep,
@@ -310,4 +328,18 @@ assert.deepStrictEqual(transientError.clicks.map(x => x[1]), ['发现', '扫一�
 const slowQuery = simulate({slowMissingQuery: true});
 assert(slowQuery.statuses.includes('未找到微信“发现”'));
 assert(slowQuery.now - 1700000000000 < 30000, '查找超时未计入查询耗时');
-console.log('通过：点击时收起悬浮窗、扫码流程、暂停、退出、异常恢复及超时。');
+
+for (const options of [{action: 'mcn'}, {action: 'mcn', mcnDesc: true}, {action: 'mcn', pauseAtMcn: true}]) {
+  const mcn = simulate(options);
+  assert.strictEqual(mcn.screen, 'mcnDone');
+  assert.deepStrictEqual(mcn.clicks.map(x => x[1]), ['发现', '扫一扫', '机构登录', '已完成']);
+  assert.strictEqual(mcn.clicks[2][3], 0, '应选择屏幕上第一个机构');
+  assert(mcn.clicks[3][2] - mcn.clicks[2][2] >= 4000, '应等待已完成页面出现');
+  assert(mcn.statuses.includes('已点击“已完成”，请确认结果'));
+  assert(!mcn.hidden && mcn.touchable);
+}
+
+const mcnTimeout = simulate({action: 'mcn', noMcnDone: true});
+assert(mcnTimeout.statuses.includes('未找到“已完成”，请检查'));
+assert.deepStrictEqual(mcnTimeout.clicks.map(x => x[1]), ['发现', '扫一扫', '机构登录']);
+console.log('通过：服务商及 MCN 扫码流程、暂停、退出、异常恢复及超时。');
