@@ -21,6 +21,7 @@ function simulate(options) {
   let status = '';
   let scanAt = 0;
   let mcnLoginAt = 0;
+  let doneParentReads = 0;
   let pauseAt = null;
   let resumed = false;
   let triggered = false;
@@ -80,7 +81,7 @@ function simulate(options) {
         if (name === '允许' && options.expireAfterAllow) screen = 'expired';
         else if (name === '允许' && !options.clickStays) screen = 'done';
         if (name === '头像') {clicks[clicks.length - 1].push(index); screen = 'mcnPending'; mcnLoginAt = now;}
-        if (name === '已完成') screen = 'mcnDone';
+        if (name === '完成') screen = 'mcnDone';
         return true;
       },
       parent: () => {
@@ -116,6 +117,17 @@ function simulate(options) {
     if (options.pauseBeforeDiscovery && !resumed && value === '发现') return null;
     if (type === 'desc' || type === 'descContains') return null;
     if (type === 'id') {
+      if (screen === 'mcnComplete' && value === 'pil') {
+        return {
+          parent() {
+            doneParentReads++;
+            if (options.doneParentThrows) throw Error('完成控件读取失败');
+            if (options.doneParentMissing || (options.doneParentTransient && doneParentReads <= 3)) return null;
+            return node('完成');
+          },
+          click() { throw Error('应点击 pil 的父控件'); }
+        };
+      }
       const hasId = screen === 'auth' || (screen === 'mcnList' && options.mcnHasReusedId) ||
         (screen === 'expired' && options.expiredHasReusedId);
       return hasId && (value === 'ioo' || value === wx + ':id/ioo') ? node('允许') : null;
@@ -123,7 +135,6 @@ function simulate(options) {
     if (type === 'text') {
       if (screen === 'home' && value === '发现') return node('发现');
       if (screen === 'discover' && value === '扫一扫') return node('扫一扫');
-      if (screen === 'mcnComplete' && value === '已完成') return node('已完成');
     }
     return null;
   }
@@ -222,7 +233,7 @@ function simulate(options) {
     if (options.toProviderBeforeClick && screen === 'mcnList' && status === '正在点击第一个 MCN 账号…') screen = 'auth';
     if (options.expireBeforeAllowClick && screen === 'auth' && status === '正在点击允许…') screen = 'expired';
     if (options.expireBeforeMcnClick && screen === 'mcnList' && status === '正在点击第一个 MCN 账号…') screen = 'expired';
-    if (options.expireBeforeDoneClick && screen === 'mcnComplete' && status === '正在点击“已完成”…') screen = 'expired';
+    if (options.expireBeforeDoneClick && screen === 'mcnComplete' && status === '正在点击“完成”…') screen = 'expired';
     if (options.pauseBeforeDiscovery && !triggered && status === '正在进入发现…' && activeWindow && !hidden) {
       triggered = true;
       pauseAt = now;
@@ -438,17 +449,17 @@ for (const options of [
   {qrType: 'mcn'}, {qrType: 'mcn', action: 'scan'}, {qrType: 'mcn', action: 'mcn'},
   {qrType: 'mcn', headerDesc: true}, {qrType: 'mcn', noHeader: true},
   {qrType: 'mcn', noAvatar: true}, {qrType: 'mcn', avatarNotClickable: true},
-  {qrType: 'mcn', avatarMetaFails: true}, {qrType: 'mcn', pauseAtMcn: true},
+  {qrType: 'mcn', avatarMetaFails: true}, {qrType: 'mcn', pauseAtMcn: true}, {qrType: 'mcn', doneParentTransient: true},
   {qrType: 'mcn', markerFindByTextFails: true, markerParentFails: true, textCollectionFails: true},
   {qrType: 'mcn', mcnHasReusedId: true}, {toMcnBeforeClick: true},
   {toMcnBeforeClick: true, mcnHasReusedId: true}
 ]) {
   const mcn = simulate(options);
   assert.strictEqual(mcn.screen, 'mcnDone');
-  assert.deepStrictEqual(mcn.clicks.map(x => x[1]), ['发现', '扫一扫', '头像', '已完成']);
+  assert.deepStrictEqual(mcn.clicks.map(x => x[1]), ['发现', '扫一扫', '头像', '完成']);
   assert.strictEqual(mcn.clicks[2][3], 0, '应选择屏幕上第一个机构');
-  assert(mcn.clicks[3][2] - mcn.clicks[2][2] >= 4000, '应等待已完成页面出现');
-  assert(mcn.statuses.includes('已点击“已完成”，请确认结果'));
+  assert(mcn.clicks[3][2] - mcn.clicks[2][2] >= 4000, '应等待完成页面出现');
+  assert(mcn.statuses.includes('已点击“完成”，请确认结果'));
   assert(!mcn.hidden && mcn.touchable);
 }
 
@@ -459,8 +470,15 @@ for (const options of [{action: 'mcn'}, {qrType: 'mcn', toProviderBeforeClick: t
 }
 
 const mcnTimeout = simulate({qrType: 'mcn', noMcnDone: true});
-assert(mcnTimeout.statuses.includes('未找到“已完成”，请检查'));
+assert(mcnTimeout.statuses.includes('未找到“完成”，请检查'));
 assert.deepStrictEqual(mcnTimeout.clicks.map(x => x[1]), ['发现', '扫一扫', '头像']);
+
+const noDoneParent = simulate({qrType: 'mcn', doneParentMissing: true});
+assert(noDoneParent.statuses.includes('未找到“完成”，请检查'));
+assert.deepStrictEqual(noDoneParent.clicks.map(x => x[1]), ['发现', '扫一扫', '头像']);
+
+const doneParentError = simulate({qrType: 'mcn', doneParentThrows: true});
+assert(doneParentError.statuses.some(s => s.includes('读取“完成”失败') && s.includes('完成控件读取失败')));
 
 for (const options of [{}, {noHeader: true}]) {
   const createOnly = simulate({...options, qrType: 'mcn', noAccount: true, exitOnNoAccount: true,
@@ -492,7 +510,7 @@ for (const options of [
   assert.strictEqual(expired.backs, 4);
   assert(expired.statuses.includes('二维码已失效，已退出微信'));
   assert(!expired.hidden && expired.touchable);
-  assert(!expired.clicks.some(x => x[1] === '允许' || x[1] === '已完成'));
+  assert(!expired.clicks.some(x => x[1] === '允许' || x[1] === '完成'));
 }
 
 const expiredAfterAllow = simulate({expireAfterAllow: true});

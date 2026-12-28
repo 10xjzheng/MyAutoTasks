@@ -232,7 +232,11 @@ var WeChat = (function () {
       (hasText('创建新MCN账号') && hasText('取消登录')) || !!firstMcnAccount());
   }
   function mcnLogin() { return mcnPage() ? firstMcnAccount() : null; }
-  function mcnDone() { return expired() ? null : label('已完成'); }
+  function mcnDone() {
+    if (expired()) return null;
+    var node = id('pil').packageName(app).findOnce();
+    return node ? node.parent() : null;
+  }
   function mcnDoneOrExpired() { return expired() || mcnDone(); }
 
   function hasText(value) {
@@ -702,29 +706,30 @@ function scanAuthorization() {
     { ok: true, message: '已点击允许，请确认结果' };
 }
 
-// MCN 机构登录后等待并点击已完成。
+// MCN 机构登录后等待并点击“完成”控件的父节点。
 function finishMcnAuthorization() {
-  Panel.setStatus('等待“已完成”…');
+  Panel.setStatus('等待“完成”…');
   var start = Control.activeNow();
   while (Control.activeNow() - start < Config.mcnPageTimeout) {
     var remaining = Config.mcnPageTimeout - (Control.activeNow() - start);
     var ready = Search.waitFor(WeChat.mcnDoneOrExpired, remaining, false);
-    if (ready !== 'found') return { ok: false, message: '未找到“已完成”，请检查' };
+    if (ready !== 'found') return { ok: false, message: ready === 'error' ?
+      Search.errorMessage('读取“完成”失败') : '未找到“完成”，请检查' };
     var expired = Search.probe(WeChat.expired, false);
     if (expired === 'found') return exitWeChatAfterExpired();
     if (expired === 'error' || expired === 'failed') return { ok: false, message: '读取扫码页面失败' };
     if (expired === 'paused') continue;
     waitBetweenSteps();
-    Panel.setStatus('正在点击“已完成”…');
+    Panel.setStatus('正在点击“完成”…');
     var done = Search.probe(WeChat.mcnDone, true);
     if (done === 'paused' || done === 'missing') {
-      Panel.setStatus('等待“已完成”…');
+      Panel.setStatus('等待“完成”…');
       continue;
     }
-    if (done !== 'clicked') return { ok: false, message: '点击“已完成”失败' };
-    return { ok: true, message: '已点击“已完成”，请确认结果' };
+    if (done !== 'clicked') return { ok: false, message: Search.errorMessage('点击“完成”失败') };
+    return { ok: true, message: '已点击“完成”，请确认结果' };
   }
-  return { ok: false, message: '未找到“已完成”，请检查' };
+  return { ok: false, message: '未找到“完成”，请检查' };
 }
 
 function switchEntryInSettings() {
