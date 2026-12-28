@@ -42,7 +42,7 @@ function simulate(options) {
   }
 
   function node(name, index) {
-    const top = name === '机构登录' ? (index === -1 ? -500 : index === 2 ? 2500 : index === 0 ? 400 : 800) : 1900;
+    const top = name === '服务商' ? (index === -1 ? -500 : index === 2 ? 2500 : index === 0 ? 400 : 800) : 1900;
     return {
       clickable: () => true,
       bounds: () => ({top, bottom: top + 100, left: 100, right: 900,
@@ -54,7 +54,7 @@ function simulate(options) {
         if (name === '发现') screen = 'discover';
         if (name === '扫一扫') { screen = 'scanning'; scanAt = now; }
         if (name === '允许' && !options.clickStays) screen = 'done';
-        if (name === '机构登录') {clicks[clicks.length - 1].push(index); screen = 'mcnPending'; mcnLoginAt = now;}
+        if (name === '服务商') {clicks[clicks.length - 1].push(index); screen = 'mcnPending'; mcnLoginAt = now;}
         if (name === '已完成') screen = 'mcnDone';
         return true;
       },
@@ -81,7 +81,8 @@ function simulate(options) {
     if (options.pauseBeforeDiscovery && !resumed && value === '发现') return null;
     if (type === 'desc' || type === 'descContains') return null;
     if (type === 'id') {
-      return screen === 'auth' && (value === 'ioo' || value === wx + ':id/ioo') ? node('允许') : null;
+      const hasId = screen === 'auth' || (screen === 'mcnList' && options.mcnHasReusedId);
+      return hasId && (value === 'ioo' || value === wx + ':id/ioo') ? node('允许') : null;
     }
     if (type === 'text') {
       if (screen === 'home' && value === '发现') return node('发现');
@@ -97,10 +98,11 @@ function simulate(options) {
       boundsInside() { return this; },
       findOnce() { return lookup(type, value); },
       find() {
+        if (options.mcnQueryError && screen === 'auth') throw Error('机构控件读取失败');
         let nodes = [];
-        if (screen === 'mcnList' && value === '机构登录' &&
+        if (screen === 'mcnList' && value === '服务商' &&
             (options.mcnDesc ? type === 'desc' : type === 'text')) {
-          nodes = [node('机构登录', 1), node('机构登录', -1), node('机构登录', 2), node('机构登录', 0)];
+          nodes = [node('服务商', 1), node('服务商', -1), node('服务商', 2), node('服务商', 0)];
         }
         return {size: () => nodes.length, get: i => nodes[i]};
       }
@@ -154,8 +156,13 @@ function simulate(options) {
     if (hidden && options.exitDuringHidden && !triggered) {
       triggered = true; activeWindow.exitButton.handler();
     }
-    if (screen === 'scanning' && now - scanAt >= 4000) screen = options.action === 'mcn' ? 'mcnList' : 'auth';
+    if (screen === 'scanning' && now - scanAt >= 4000) {
+      screen = options.qrType === 'mcn' ? 'mcnList' : options.qrType === 'unknown' ? 'unknown' : 'auth';
+    }
+    if (options.exitOnUnknown && screen === 'unknown' && now - scanAt >= 10000) activeWindow.exitButton.handler();
     if (screen === 'mcnPending' && !options.noMcnDone && now - mcnLoginAt >= 4000) screen = 'mcnComplete';
+    if (options.toMcnBeforeClick && screen === 'auth' && status === '正在点击允许…') screen = 'mcnList';
+    if (options.toProviderBeforeClick && screen === 'mcnList' && status === '正在点击服务商…') screen = 'auth';
     if (options.pauseBeforeDiscovery && !triggered && status === '正在进入发现…' && activeWindow && !hidden) {
       triggered = true;
       pauseAt = now;
@@ -167,7 +174,7 @@ function simulate(options) {
       pauseClicks = clicks.length;
       activeWindow.pauseButton.handler();
       if (options.changePageWhilePaused) screen = 'changed';
-    } else if (options.pauseAtMcn && !triggered && status === '等待扫码及机构登录…' && activeWindow && !hidden) {
+    } else if (options.pauseAtMcn && !triggered && status === '正在点击服务商…' && activeWindow && !hidden) {
       triggered = true; pauseAt = now; pauseClicks = clicks.length;
       activeWindow.pauseButton.handler();
     }
@@ -238,7 +245,7 @@ function simulate(options) {
   try {
     script.runInContext(vmContext, {timeout: 5000});
   } catch (error) {
-    if (!((options.exitWhilePaused || options.exitDuringHidden || options.failRestore) && error.message === '用户退出')) throw error;
+    if (!((options.exitWhilePaused || options.exitDuringHidden || options.exitOnUnknown || options.failRestore) && error.message === '用户退出')) throw error;
   }
   return {screen, clicks, statuses, toasts, uiEvents, triggered, resumed, now, afterResumeAt, launchAt, closeCount, hidden, touchable, hideCount, restoreCount};
 }
@@ -329,17 +336,35 @@ const slowQuery = simulate({slowMissingQuery: true});
 assert(slowQuery.statuses.includes('未找到微信“发现”'));
 assert(slowQuery.now - 1700000000000 < 30000, '查找超时未计入查询耗时');
 
-for (const options of [{action: 'mcn'}, {action: 'mcn', mcnDesc: true}, {action: 'mcn', pauseAtMcn: true}]) {
+for (const options of [
+  {qrType: 'mcn'}, {qrType: 'mcn', action: 'scan'}, {qrType: 'mcn', action: 'mcn'},
+  {qrType: 'mcn', mcnDesc: true}, {qrType: 'mcn', pauseAtMcn: true},
+  {qrType: 'mcn', mcnHasReusedId: true}, {toMcnBeforeClick: true},
+  {toMcnBeforeClick: true, mcnHasReusedId: true}
+]) {
   const mcn = simulate(options);
   assert.strictEqual(mcn.screen, 'mcnDone');
-  assert.deepStrictEqual(mcn.clicks.map(x => x[1]), ['发现', '扫一扫', '机构登录', '已完成']);
+  assert.deepStrictEqual(mcn.clicks.map(x => x[1]), ['发现', '扫一扫', '服务商', '已完成']);
   assert.strictEqual(mcn.clicks[2][3], 0, '应选择屏幕上第一个机构');
   assert(mcn.clicks[3][2] - mcn.clicks[2][2] >= 4000, '应等待已完成页面出现');
   assert(mcn.statuses.includes('已点击“已完成”，请确认结果'));
   assert(!mcn.hidden && mcn.touchable);
 }
 
-const mcnTimeout = simulate({action: 'mcn', noMcnDone: true});
+for (const options of [{action: 'mcn'}, {qrType: 'mcn', toProviderBeforeClick: true}]) {
+  const provider = simulate(options);
+  assert.strictEqual(provider.screen, 'done');
+  assert.deepStrictEqual(provider.clicks.map(x => x[1]), ['发现', '扫一扫', '允许']);
+}
+
+const mcnTimeout = simulate({qrType: 'mcn', noMcnDone: true});
 assert(mcnTimeout.statuses.includes('未找到“已完成”，请检查'));
-assert.deepStrictEqual(mcnTimeout.clicks.map(x => x[1]), ['发现', '扫一扫', '机构登录']);
+assert.deepStrictEqual(mcnTimeout.clicks.map(x => x[1]), ['发现', '扫一扫', '服务商']);
+
+const unknown = simulate({qrType: 'unknown', exitOnUnknown: true});
+assert.deepStrictEqual(unknown.clicks.map(x => x[1]), ['发现', '扫一扫']);
+
+const mcnQueryError = simulate({mcnQueryError: true});
+assert(mcnQueryError.statuses.includes('读取扫码页面失败'));
+assert.deepStrictEqual(mcnQueryError.clicks.map(x => x[1]), ['发现', '扫一扫']);
 console.log('通过：服务商及 MCN 扫码流程、暂停、退出、异常恢复及超时。');

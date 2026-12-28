@@ -2,7 +2,7 @@
 var Config = {
   wechatPackage: 'com.tencent.mm',
   allowButtonId: 'ioo',
-  // scan：服务商扫码；mcn：MCN 机构扫码；switch：切换账号。
+  // scan：自动识别扫码授权类型；switch：切换账号。
   action: 'scan',
   pageTimeout: 10000,
   mcnPageTimeout: 60000,
@@ -213,7 +213,7 @@ var WeChat = (function () {
     return label('扫一扫');
   }
 
-  // 从上到下选择屏幕范围内第一个机构登录控件。
+  // 从上到下选择屏幕范围内第一个匹配控件。
   function firstOnScreenLabel(value) {
     var selectors = [text(value).packageName(app), desc(value).packageName(app)];
     var first = null, firstTop = device.height, firstLeft = device.width;
@@ -234,7 +234,7 @@ var WeChat = (function () {
     return first;
   }
 
-  function mcnLogin() { return firstOnScreenLabel('机构登录'); }
+  function mcnLogin() { return firstOnScreenLabel('服务商'); }
   function mcnDone() { return label('已完成'); }
 
   function hasText(value) {
@@ -329,6 +329,11 @@ var WeChat = (function () {
     return label('允许');
   }
 
+  // 微信内部 ID 可能复用，机构页出现“服务商”时优先处理机构登录。
+  function providerAllow() {
+    return mcnLogin() ? null : allow();
+  }
+
   function accessible() {
     try {
       return !!packageName(app).findOnce();
@@ -355,7 +360,8 @@ var WeChat = (function () {
   return { discover: discover, me: me, settings: settings, settingsReady: settingsReady,
     switchAccountEntry: switchAccountEntry, currentAccountMarker: currentAccountMarker,
     accountBelowCurrent: accountBelowCurrent, clickAccountRow: clickAccountRow,
-    homeReady: homeReady, scan: scan, allow: allow, mcnLogin: mcnLogin, mcnDone: mcnDone,
+    homeReady: homeReady, scan: scan, allow: allow, providerAllow: providerAllow,
+    mcnLogin: mcnLogin, mcnDone: mcnDone,
     accessible: accessible, clickNode: clickNode };
 })();
 
@@ -466,19 +472,46 @@ function openWeChatScanner() {
   return { ok: true };
 }
 
-// 等待服务商平台授权页并点击允许。
+// 根据扫码后出现的控件自动选择授权流程。
 function scanAuthorization() {
   var scanner = openWeChatScanner();
   if (!scanner.ok) return scanner;
+  Panel.setStatus('等待扫码授权…');
   while (true) {
-    Panel.setStatus('等待扫码授权…');
-    if (Search.waitFor(WeChat.allow, null, false) !== 'found') {
+    var mcnReady = Search.probe(WeChat.mcnLogin, false);
+    if (mcnReady === 'error' || mcnReady === 'failed') {
+      return { ok: false, message: '读取扫码页面失败' };
+    }
+    if (mcnReady === 'paused') continue;
+    if (mcnReady === 'found') {
+      Panel.setStatus('正在点击服务商…');
+      waitBetweenSteps();
+      var login = Search.probe(WeChat.mcnLogin, true);
+      if (login === 'paused' || login === 'missing') {
+        Panel.setStatus('等待扫码授权…');
+        continue;
+      }
+      if (login !== 'clicked') return { ok: false, message: '点击“服务商”失败' };
+      return finishMcnAuthorization();
+    }
+
+    var allowReady = Search.probe(WeChat.providerAllow, false);
+    if (allowReady === 'error' || allowReady === 'failed') {
       return { ok: false, message: '读取授权页面失败' };
     }
+    if (allowReady === 'paused') continue;
+    if (allowReady !== 'found') {
+      Control.wait(Config.pollInterval);
+      continue;
+    }
+
     Panel.setStatus('正在点击允许…');
     waitBetweenSteps();
-    var result = Search.probe(WeChat.allow, true);
-    if (result === 'paused' || result === 'missing') continue;
+    var result = Search.probe(WeChat.providerAllow, true);
+    if (result === 'paused' || result === 'missing') {
+      Panel.setStatus('等待扫码授权…');
+      continue;
+    }
     if (result !== 'clicked') {
       return { ok: false, message: '点击“允许”失败' };
     }
@@ -497,19 +530,8 @@ function scanAuthorization() {
     { ok: true, message: '已点击允许，请确认结果' };
 }
 
-// MCN 扫码后先选择第一个机构，再等待并点击已完成。
-function scanMcnAuthorization() {
-  var scanner = openWeChatScanner();
-  if (!scanner.ok) return scanner;
-
-  Panel.setStatus('等待扫码及机构登录…');
-  var loginReady = Search.waitFor(WeChat.mcnLogin, null, false);
-  if (loginReady !== 'found') return { ok: false, message: '读取机构列表失败' };
-  waitBetweenSteps();
-  Panel.setStatus('正在登录第一个机构…');
-  var login = Search.waitFor(WeChat.mcnLogin, Config.pageTimeout, true);
-  if (login !== 'clicked') return { ok: false, message: '未能点击机构登录' };
-
+// MCN 机构登录后等待并点击已完成。
+function finishMcnAuthorization() {
   Panel.setStatus('等待“已完成”…');
   var doneReady = Search.waitFor(WeChat.mcnDone, Config.mcnPageTimeout, false);
   if (doneReady !== 'found') return { ok: false, message: '未找到“已完成”，请检查' };
@@ -638,9 +660,7 @@ function run() {
   var result;
   if (Config.action === 'switch') {
     result = switchWeChatAccount();
-  } else if (Config.action === 'mcn') {
-    result = scanMcnAuthorization();
-  } else if (Config.action === 'scan') {
+  } else if (Config.action === 'scan' || Config.action === 'mcn') {
     result = scanAuthorization();
   } else {
     result = { ok: false, message: '不支持的执行模式' };
