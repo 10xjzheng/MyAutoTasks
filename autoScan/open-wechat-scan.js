@@ -100,7 +100,7 @@ var Panel = (function () {
     if (window) return;
     var created = null;
     try {
-      created = floaty.window(
+      created = floaty.rawWindow(
       <horizontal gravity="top">
         <vertical w="48dp">
           <frame w="48dp" h="46dp" bg="#e52c3d50" gravity="center">
@@ -120,7 +120,6 @@ var Panel = (function () {
         </frame>
       </horizontal>
       );
-      created.setAdjustEnabled(false);
       created.setPosition(0, Math.floor(device.height * 0.18));
       window = created;
       window.pauseButton.click(function () {
@@ -146,22 +145,37 @@ var Panel = (function () {
     render();
   }
 
-  // 坐标点击必须避开悬浮窗；无法读取窗口位置时放弃点击。
-  function safePoint(bounds) {
-    if (!window) return null;
-    var left = window.getX(), top = window.getY();
-    var right = left + window.getWidth(), bottom = top + window.getHeight();
-    if (right <= left || bottom <= top) return null;
-    var xs = [bounds.centerX(), Math.floor(bounds.left + (bounds.right - bounds.left) * 0.75),
-      Math.floor(bounds.left + (bounds.right - bounds.left) * 0.25)];
-    var y = bounds.centerY();
-    for (var i = 0; i < xs.length; i++) {
-      if (xs[i] < left || xs[i] >= right || y < top || y >= bottom) return { x: xs[i], y: y };
+  // 短暂收起窗口，并在操作结束、暂停或异常时恢复。
+  function withHidden(action) {
+    var target = window;
+    if (!target) throw new Error('悬浮窗不存在');
+    try {
+      ui.run(function () {
+        target.setTouchable(false);
+        target.setSize(0, 0);
+      });
+      // 给窗口布局变更留出生效时间；暂停时不在隐藏状态中等待。
+      sleep(150);
+      if (Control.isPaused() || Control.isStopped()) return 'paused';
+      var result = action();
+      sleep(100);
+      return result;
+    } finally {
+      try {
+        ui.run(function () {
+          target.setSize(-2, -2);
+          target.setTouchable(true);
+        });
+      } catch (error) {
+        Control.stop();
+        toast('悬浮窗恢复失败，脚本已停止');
+        hamibot.exit();
+        throw error;
+      }
     }
-    return null;
   }
 
-  return { show: show, setStatus: setStatus, safePoint: safePoint };
+  return { show: show, setStatus: setStatus, withHidden: withHidden };
 })();
 
 // 微信控件定位：只查询微信包，沿用已验证的按钮及授权条件。
@@ -270,9 +284,8 @@ var WeChat = (function () {
     if (Control.isPaused() || Control.isStopped()) return 'paused';
     if (clickable && node.click()) return 'clicked';
     var bounds = node.bounds();
-    var point = Panel.safePoint(bounds);
     if (Control.isPaused() || Control.isStopped()) return 'paused';
-    return point && click(point.x, point.y) ? 'clicked' : 'failed';
+    return click(bounds.centerX(), bounds.centerY()) ? 'clicked' : 'failed';
   }
 
   function homeReady() {
@@ -318,7 +331,7 @@ var WeChat = (function () {
     homeReady: homeReady, scan: scan, allow: allow, accessible: accessible, clickNode: clickNode };
 })();
 
-// 查找与点击期间保持悬浮窗显示；读取控件临时失败时重试一次。
+// 点击前收起悬浮窗并重新定位控件；读取控件临时失败时重试一次。
 var Search = (function () {
   function run(query, click, clicker) {
     return Control.runIfActive(function () {
@@ -333,7 +346,17 @@ var Search = (function () {
       if (!node) return 'missing';
       if (!click) return 'found';
       try {
-        return (clicker || WeChat.clickNode)(node);
+        return Panel.withHidden(function () {
+          try {
+            node = query();
+          } catch (error) {
+            if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+            return 'query-error';
+          }
+          if (Control.isPaused() || Control.isStopped()) return 'paused';
+          if (!node) return 'missing';
+          return (clicker || WeChat.clickNode)(node);
+        });
       } catch (error) {
         if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
         return 'failed';
@@ -453,10 +476,13 @@ function switchEntryInSettings() {
     try {
       moved = Control.runIfActive(function () {
         if (!WeChat.settings()) return 'missing-page';
-        if (Control.isPaused() || Control.isStopped()) return 'paused';
-        var x = Math.floor(device.width * 0.8);
-        return swipe(x, Math.floor(device.height * 0.78), x,
-          Math.floor(device.height * 0.32), 600) ? 'swiped' : 'failed';
+        return Panel.withHidden(function () {
+          if (Control.isPaused() || Control.isStopped()) return 'paused';
+          if (!WeChat.settings()) return 'missing-page';
+          var x = Math.floor(device.width * 0.8);
+          return swipe(x, Math.floor(device.height * 0.78), x,
+            Math.floor(device.height * 0.32), 600) ? 'swiped' : 'failed';
+        });
       });
     } catch (error) {
       if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;

@@ -27,6 +27,7 @@ function simulate(options) {
   let afterResumeAt = null;
   let launchAt = null;
   let closeCount = 0;
+  let hidden = false, touchable = true, hideCount = 0, restoreCount = 0;
   let scanErrorThrown = false;
   const clicks = [];
   const statuses = [];
@@ -44,7 +45,8 @@ function simulate(options) {
       clickable: () => true,
       bounds: () => ({centerX: () => 540, centerY: () => 2200}),
       click() {
-        assert(activeWindow, '点击微信控件时悬浮窗未显示');
+        assert(hidden && !touchable, '点击前悬浮窗未收起');
+        if (options.failClick && name === '发现') throw Error('点击失败');
         clicks.push([screen, name, now]);
         if (name === '发现') screen = 'discover';
         if (name === '扫一扫') { screen = 'scanning'; scanAt = now; }
@@ -57,6 +59,7 @@ function simulate(options) {
 
   function lookup(type, value) {
     if (!available()) return null;
+    if (options.missingWhenHidden && hidden && value === '发现') return null;
     if (options.failVerification && screen === 'auth' && clicks.some(x => x[1] === '允许')) throw Error('授权节点读取失败');
     if (options.errorOnVisibleScan && !scanErrorThrown && screen === 'discover' && value === '扫一扫' && activeWindow) {
       scanErrorThrown = true;
@@ -109,8 +112,18 @@ function simulate(options) {
       pauseIcon: textElement('pauseIcon'),
       pauseText: textElement('pauseText'),
       statusText: textElement('status'),
-      setAdjustEnabled(enabled) { assert.strictEqual(enabled, false); },
       setPosition(){},
+      setTouchable(value) {touchable = value;},
+      setSize(width, height) {
+        if (width === 0 && height === 0) {
+          if (options.failHide) throw Error('收起失败');
+          hidden = true; hideCount++;
+        } else {
+          assert.strictEqual(width, -2); assert.strictEqual(height, -2);
+          if (options.failRestore) throw Error('恢复失败');
+          hidden = false; restoreCount++;
+        }
+      },
       close() { closeCount++; if (activeWindow === w) activeWindow = null; }
     };
     activeWindow = w;
@@ -118,22 +131,29 @@ function simulate(options) {
   }
 
   function sleep(ms) {
-    if (!options.failWindow) assert(activeWindow, '运行时悬浮窗未保持显示');
+    if (!options.failWindow) assert(activeWindow, '运行时悬浮窗不存在');
     now += ms;
+    if (hidden && options.pauseDuringHidden && !triggered) {
+      triggered = true; pauseAt = now; pauseClicks = clicks.length;
+      activeWindow.pauseButton.handler();
+    }
+    if (hidden && options.exitDuringHidden && !triggered) {
+      triggered = true; activeWindow.exitButton.handler();
+    }
     if (screen === 'scanning' && now - scanAt >= 4000) screen = 'auth';
-    if (options.pauseBeforeDiscovery && !triggered && status === '正在进入发现…' && activeWindow) {
+    if (options.pauseBeforeDiscovery && !triggered && status === '正在进入发现…' && activeWindow && !hidden) {
       triggered = true;
       pauseAt = now;
       pauseClicks = clicks.length;
       activeWindow.pauseButton.handler();
-    } else if (options.pauseAtAuthorization && !triggered && status === '正在点击允许…' && activeWindow) {
+    } else if (options.pauseAtAuthorization && !triggered && status === '正在点击允许…' && activeWindow && !hidden) {
       triggered = true;
       pauseAt = now;
       pauseClicks = clicks.length;
       activeWindow.pauseButton.handler();
       if (options.changePageWhilePaused) screen = 'changed';
     }
-    if (pauseAt !== null && !resumed) {
+    if (pauseAt !== null && !resumed && !hidden) {
       assert(activeWindow, '暂停期间控制按钮不可见');
       assert.strictEqual(clicks.length, pauseClicks, '暂停期间触发了点击');
       if (options.exitWhilePaused && now - pauseAt >= 600) {
@@ -169,7 +189,7 @@ function simulate(options) {
       },
       start(fn) { fn(); }
     },
-    floaty: {window: makeWindow},
+    floaty: {rawWindow: makeWindow},
     ui: {run(fn) { assert(!lock.held, '持锁时更新界面'); return fn(); }},
     hamibot: {exit() {throw Error('用户退出');}},
     console: {show(){}, error: s => toasts.push(s)},
@@ -200,9 +220,9 @@ function simulate(options) {
   try {
     script.runInContext(vmContext, {timeout: 5000});
   } catch (error) {
-    if (!(options.exitWhilePaused && error.message === '用户退出')) throw error;
+    if (!((options.exitWhilePaused || options.exitDuringHidden || options.failRestore) && error.message === '用户退出')) throw error;
   }
-  return {screen, clicks, statuses, toasts, uiEvents, triggered, resumed, now, afterResumeAt, launchAt, closeCount};
+  return {screen, clicks, statuses, toasts, uiEvents, triggered, resumed, now, afterResumeAt, launchAt, closeCount, hidden, touchable, hideCount, restoreCount};
 }
 
 const normal = simulate({overlayBlocks: false});
@@ -211,6 +231,9 @@ assert.deepStrictEqual(normal.clicks.map(x => x[1]), ['发现', '扫一扫', '�
 assert(normal.statuses.includes('等待扫码授权…'));
 assert(normal.statuses.includes('已点击允许，请确认结果'));
 assert.strictEqual(normal.closeCount, 0);
+assert.strictEqual(normal.hideCount, 3);
+assert.strictEqual(normal.restoreCount, 3);
+assert(!normal.hidden && normal.touchable);
 
 const blocked = simulate({overlayBlocks: true});
 assert.strictEqual(blocked.screen, 'home');
@@ -238,6 +261,15 @@ const pauseDuringQuery = simulate({pauseDuringQuery: true});
 assert(pauseDuringQuery.triggered && pauseDuringQuery.resumed);
 assert(pauseDuringQuery.clicks[0][2] >= pauseDuringQuery.afterResumeAt);
 
+const pauseDuringHidden = simulate({pauseDuringHidden: true});
+assert(pauseDuringHidden.triggered && pauseDuringHidden.resumed);
+assert(pauseDuringHidden.clicks[0][2] >= pauseDuringHidden.afterResumeAt);
+assert(!pauseDuringHidden.hidden && pauseDuringHidden.touchable);
+
+const exitDuringHidden = simulate({exitDuringHidden: true});
+assert(exitDuringHidden.triggered && !exitDuringHidden.hidden && exitDuringHidden.touchable);
+assert.deepStrictEqual(exitDuringHidden.clicks, []);
+
 const pauseDuringLaunch = simulate({pauseDuringLaunchCheck: true});
 assert(pauseDuringLaunch.triggered && pauseDuringLaunch.resumed);
 assert(pauseDuringLaunch.launchAt >= pauseDuringLaunch.afterResumeAt);
@@ -255,6 +287,22 @@ const failedQuery = simulate({failQuery: true});
 assert(failedQuery.statuses.includes('读取微信界面失败'));
 assert.deepStrictEqual(failedQuery.clicks, []);
 
+for (const options of [{failClick: true}, {failHide: true}]) {
+  const failed = simulate(options);
+  assert(failed.statuses.includes('点击“发现”失败'));
+  assert(!failed.hidden && failed.touchable);
+  assert.deepStrictEqual(failed.clicks, []);
+}
+
+const missingWhenHidden = simulate({missingWhenHidden: true});
+assert(missingWhenHidden.statuses.includes('未找到微信“发现”'));
+assert.deepStrictEqual(missingWhenHidden.clicks, []);
+assert(!missingWhenHidden.hidden && missingWhenHidden.touchable);
+
+const failedRestore = simulate({failRestore: true});
+assert(failedRestore.toasts.includes('悬浮窗恢复失败，脚本已停止'));
+assert.deepStrictEqual(failedRestore.clicks.map(x => x[1]), ['发现']);
+
 const transientError = simulate({errorOnVisibleScan: true});
 assert.strictEqual(transientError.screen, 'done');
 assert.deepStrictEqual(transientError.clicks.map(x => x[1]), ['发现', '扫一扫', '允许']);
@@ -262,4 +310,4 @@ assert.deepStrictEqual(transientError.clicks.map(x => x[1]), ['发现', '扫一�
 const slowQuery = simulate({slowMissingQuery: true});
 assert(slowQuery.statuses.includes('未找到微信“发现”'));
 assert(slowQuery.now - 1700000000000 < 30000, '查找超时未计入查询耗时');
-console.log('通过：悬浮窗保持显示、扫码流程、暂停竞态、退出、异常及超时。');
+console.log('通过：点击时收起悬浮窗、扫码流程、暂停、退出、异常恢复及超时。');

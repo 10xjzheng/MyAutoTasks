@@ -17,6 +17,7 @@ function simulate(options) {
   let now = 1700000000000, screen = 'home', activeWindow = null, swipes = 0;
   let switchAt = 0, scanAt = 0, status = '', pausedAt = null, resumedAt = null;
   let selected = 0, blockedPause = false, panelCreates = 0, swipesAtPause = 0;
+  let hidden = false, touchable = true, hideCount = 0, restoreCount = 0;
   const clicks = [], statuses = [], toasts = [], lock = {held: false};
 
   function bounds(l, t, r, b) {
@@ -28,7 +29,10 @@ function simulate(options) {
     const node = {
       name, parentNode: null, children: children || [],
       text: () => name || '', desc: () => '', className: () => className, bounds: () => rect,
-      clickable: () => clickable !== false, click() { if (clickFn) clickFn(); return true; },
+      clickable: () => clickable !== false, click() {
+        assert(hidden && !touchable, '点击前悬浮窗未收起');
+        if (clickFn) clickFn(); return true;
+      },
       parent() { return this.parentNode; }, childCount() { return this.children.length; },
       child(i) { return this.children[i] || null; },
       findByText(value) {
@@ -115,10 +119,11 @@ function simulate(options) {
     const w = {
       pauseButton: button(), exitButton: button(),
       pauseIcon: viewText('icon'), pauseText: viewText('pause'), statusText: viewText('status'),
-      setAdjustEnabled(){}, setPosition(){},
-      getX: () => 0, getY: () => 400,
-      getWidth: () => options.fullOverlay ? 1080 : (options.overlapCenter ? 700 : 200),
-      getHeight: () => 500,
+      setPosition(){}, setTouchable(value) {touchable = value;},
+      setSize(width, height) {
+        if (width === 0 && height === 0) {hidden = true; hideCount++;}
+        else {assert.strictEqual(width, -2); assert.strictEqual(height, -2); hidden = false; restoreCount++;}
+      },
       close() {if (activeWindow === w) activeWindow = null;}
     };
     activeWindow = w;
@@ -126,10 +131,10 @@ function simulate(options) {
   }
   function sleep(ms) {
     now += ms;
-    assert(activeWindow, '流程运行中悬浮窗应保持显示');
+    assert(activeWindow, '流程运行中悬浮窗应存在');
     if (screen === 'switching' && !options.neverHome && now - switchAt >= 1200) screen = 'home-new';
     if (screen === 'scanning' && now - scanAt >= 4000) screen = 'authorization';
-    if (options.pauseBeforeSwipe && !blockedPause && screen === 'settings' && status === '正在查找切换账号…') {
+    if (options.pauseBeforeSwipe && !blockedPause && !hidden && screen === 'settings' && status === '正在查找切换账号…') {
       blockedPause = true;
       pausedAt = now;
       swipesAtPause = swipes;
@@ -150,7 +155,7 @@ function simulate(options) {
       atomic(initial) {let n = initial;return {get: () => n, set: value => {n = value;}};},
       lock() {return {lock() {assert(!lock.held);lock.held = true;},unlock() {assert(lock.held);lock.held = false;}};}
     },
-    floaty: {window: makeWindow}, ui: {run(fn) {assert(!lock.held);return fn();}},
+    floaty: {rawWindow: makeWindow}, ui: {run(fn) {assert(!lock.held);return fn();}},
     hamibot: {exit() {throw Error('用户退出');}},
     console: {show(){}, error: s => toasts.push(s)}, toast: s => toasts.push(s),
     sleep, launchApp() {return true;}, packageName() {return {findOnce: () => ({})};},
@@ -159,18 +164,20 @@ function simulate(options) {
     id: s => selector('id', s),
     className: s => ({kind: s, packageName(pkg) {assert.strictEqual(pkg, wx);return this;}}),
     swipe(x1,y1,x2,y2,duration) {
+      assert(hidden && !touchable, '滑动前悬浮窗未收起');
       assert.strictEqual(x1, x2); assert(y1 > y2); assert.strictEqual(duration, 600);
+      if (options.swipeFails) throw Error('滑动失败');
       swipes++; return true;
     },
     click(x,y) {
       assert(options.coordinateFallback && screen === 'accounts');
+      assert(hidden && !touchable, '坐标点击前悬浮窗未收起');
       assert(x >= 40 && x <= 1040 && y >= 560 && y <= 760);
-      assert(x >= activeWindow.getWidth() || y >= 900, '坐标点击被悬浮窗遮挡');
       clicks.push('下方账号');selected++;screen = 'switching';switchAt = now;return true;
     }
   };
   script.runInNewContext(vm.createContext(context), {timeout: 6000});
-  return {screen, clicks, statuses, swipes, selected, panelCreates, pausedAt, resumedAt};
+  return {screen, clicks, statuses, swipes, selected, panelCreates, pausedAt, resumedAt, hidden, touchable, hideCount, restoreCount};
 }
 
 const switched = simulate({});
@@ -179,17 +186,17 @@ assert.deepStrictEqual(switched.clicks, ['我','设置','切换账号','下方�
 assert.strictEqual(switched.swipes, 2);
 assert(switched.statuses.includes('已返回微信首页，请确认账号'));
 assert.strictEqual(switched.panelCreates, 1);
+assert.strictEqual(switched.hideCount, 6);
+assert.strictEqual(switched.restoreCount, 6);
+assert(!switched.hidden && switched.touchable);
 
 const coordinate = simulate({coordinateFallback: true});
 assert.strictEqual(coordinate.selected, 1);
 assert.strictEqual(coordinate.screen, 'home-new');
 
-const overlap = simulate({coordinateFallback: true, overlapCenter: true});
-assert.strictEqual(overlap.screen, 'home-new');
-
-const blocked = simulate({coordinateFallback: true, fullOverlay: true});
-assert.strictEqual(blocked.selected, 0);
-assert(blocked.statuses.includes('点击账号失败，请检查悬浮窗'));
+const swipeError = simulate({swipeFails: true});
+assert(swipeError.statuses.includes('未能打开切换账号'));
+assert(!swipeError.hidden && swipeError.touchable);
 
 for (const options of [{addOnly: true}, {loginOnly: true}, {blankName: true}, {ambiguous: true}]) {
   const result = simulate(options);
