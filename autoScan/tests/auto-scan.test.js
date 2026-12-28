@@ -61,8 +61,14 @@ function simulate(options) {
     return {
       text: () => name,
       desc: () => '',
-      findByText: value => ({empty: () => name.indexOf(value) < 0}),
-      clickable: () => name === 'MCN账号' ? false : name === '头像' ? !options.avatarNotClickable : true,
+      findByText: value => {
+        if (name === 'MCN账号' && options.markerFindByTextFails) throw Error('无法读取子控件');
+        return {empty: () => name.indexOf(value) < 0};
+      },
+      clickable: () => {
+        if (name === '头像' && options.avatarMetaFails) throw Error('头像控件失效');
+        return name === 'MCN账号' ? false : name === '头像' ? !options.avatarNotClickable : true;
+      },
       bounds: () => ({top, bottom: top + 100, left, right,
         centerX: () => Math.floor((left + right) / 2), centerY: () => top + 50}),
       click() {
@@ -77,7 +83,10 @@ function simulate(options) {
         if (name === '已完成') screen = 'mcnDone';
         return true;
       },
-      parent: () => name === 'MCN账号' ? row : null
+      parent: () => {
+        if (name === 'MCN账号' && options.markerParentFails) throw Error('无法读取父控件');
+        return name === 'MCN账号' ? row : null;
+      }
     };
   }
 
@@ -126,10 +135,17 @@ function simulate(options) {
       packageName(pkg) { assert.strictEqual(pkg, wx); return this; },
       boundsInside() { return this; },
       text(value) { requiredText = value; return this; },
-      findOnce() { return lookup(type, value); },
+      findOnce() {
+        if (screen === 'mcnList' && type === 'className' && value === 'android.widget.TextView' && requiredText === 'MCN账号') {
+          if (options.markerQueryFails) throw Error('MCN节点不可用');
+          return options.noAccount ? null : node('MCN账号', 0);
+        }
+        return lookup(type, value);
+      },
       find() {
         let nodes = [];
         if (screen === 'mcnList' && type === 'className' && value === 'android.widget.TextView' && requiredText === 'MCN账号') {
+          if (options.textCollectionFails) throw Error('集合不可用');
           if (!options.noAccount) {
             nodes = [node('MCN账号', 1), node('MCN账号', -1), node('MCN账号', 2), node('MCN账号', 0)];
           }
@@ -318,7 +334,7 @@ function simulate(options) {
     },
     click(x, y) {
       assert(hidden && !touchable, '点击前悬浮窗未收起');
-      assert(screen === 'mcnList' && (options.noAvatar || options.avatarNotClickable), '不应使用坐标后备');
+      assert(screen === 'mcnList' && (options.noAvatar || options.avatarNotClickable || options.avatarMetaFails || options.markerParentFails), '不应使用坐标后备');
       assert(y === 750 && (x === 162 || x === 170), '应点击第一条 MCN 账号头像的位置');
       clicks.push([screen, '头像', now, 0]); screen = 'mcnPending'; mcnLoginAt = now; return true;
     }
@@ -421,7 +437,9 @@ assert(slowQuery.now - 1700000000000 < 30000, '查找超时未计入查询耗时
 for (const options of [
   {qrType: 'mcn'}, {qrType: 'mcn', action: 'scan'}, {qrType: 'mcn', action: 'mcn'},
   {qrType: 'mcn', headerDesc: true}, {qrType: 'mcn', noHeader: true},
-  {qrType: 'mcn', noAvatar: true}, {qrType: 'mcn', avatarNotClickable: true}, {qrType: 'mcn', pauseAtMcn: true},
+  {qrType: 'mcn', noAvatar: true}, {qrType: 'mcn', avatarNotClickable: true},
+  {qrType: 'mcn', avatarMetaFails: true}, {qrType: 'mcn', pauseAtMcn: true},
+  {qrType: 'mcn', markerFindByTextFails: true, markerParentFails: true, textCollectionFails: true},
   {qrType: 'mcn', mcnHasReusedId: true}, {toMcnBeforeClick: true},
   {toMcnBeforeClick: true, mcnHasReusedId: true}
 ]) {
@@ -455,8 +473,12 @@ const unknown = simulate({qrType: 'unknown', exitOnUnknown: true});
 assert.deepStrictEqual(unknown.clicks.map(x => x[1]), ['发现', '扫一扫']);
 
 const mcnQueryError = simulate({mcnQueryError: true});
-assert(mcnQueryError.statuses.includes('读取扫码页面失败'));
+assert(mcnQueryError.statuses.some(s => s.includes('读取 MCN 账号失败') && s.includes('机构页面读取失败')));
 assert.deepStrictEqual(mcnQueryError.clicks.map(x => x[1]), ['发现', '扫一扫']);
+
+const markerError = simulate({qrType: 'mcn', markerQueryFails: true});
+assert(markerError.statuses.some(s => s.includes('读取 MCN 账号失败') && s.includes('MCN节点不可用')));
+assert.deepStrictEqual(markerError.clicks.map(x => x[1]), ['发现', '扫一扫']);
 
 for (const options of [
   {qrType: 'expired'}, {qrType: 'expired', expiredDesc: true},

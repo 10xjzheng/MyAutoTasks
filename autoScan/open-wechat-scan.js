@@ -215,23 +215,14 @@ var WeChat = (function () {
     return label('扫一扫');
   }
 
-  // 排除“创建新 MCN 账号”等入口，按屏幕位置查找第一条已有账号。
+  // 使用布局分析生成的选择器；右侧的账号类型文字对应已有账号。
   function firstMcnAccount() {
-    var nodes = className('android.widget.TextView').text('MCN账号').packageName(app).find();
-    var first = null, firstTop = device.height, firstLeft = device.width;
-    for (var i = 0; i < nodes.size(); i++) {
-      var node = nodes.get(i), rect = node.bounds();
-      if (rect.bottom <= rect.top || rect.right <= rect.left ||
-          rect.bottom <= 0 || rect.top >= device.height ||
-          rect.right <= 0 || rect.left >= device.width ||
-          rect.bottom - rect.top > device.height * 0.22 || isOtherAccountEntry(node)) continue;
-      if (rect.top < firstTop || (rect.top === firstTop && rect.left < firstLeft)) {
-        first = node;
-        firstTop = rect.top;
-        firstLeft = rect.left;
-      }
-    }
-    return first;
+    var node = className('android.widget.TextView').text('MCN账号').packageName(app).findOnce();
+    if (!node) return null;
+    var rect = node.bounds();
+    return rect.bottom > rect.top && rect.right > rect.left &&
+      rect.centerY() > 0 && rect.centerY() < device.height &&
+      rect.centerX() >= device.width * 0.55 && rect.centerX() < device.width ? node : null;
   }
 
   function expired() { return hasText('二维码已失效'); }
@@ -259,51 +250,53 @@ var WeChat = (function () {
     return own.indexOf(value) >= 0 || !node.findByText(value).empty();
   }
 
-  function isOtherAccountEntry(node) {
-    var current = node;
-    for (var i = 0; current && i < 4; i++) {
-      var bounds = current.bounds();
-      if (bounds.bottom - bounds.top > device.height * 0.18) break;
-      if (containsLabel(current, '创建') || containsLabel(current, '新建') ||
-          containsLabel(current, '添加') || containsLabel(current, '短剧账号')) return true;
-      current = current.parent();
-    }
-    return false;
-  }
-
   // 优先点击同一行可访问的头像；头像不可访问时按截图中账号类型的位置计算。
   function clickMcnAccount(node) {
     var marker = node.bounds(), markerY = marker.centerY();
     var types = ['android.widget.ImageView', 'android.widget.Image'];
     var avatar = null, bestDistance = device.height;
-    var row = node.parent();
-    for (var depth = 0; row && depth < 5; depth++, row = row.parent()) {
-      var rowBounds = row.bounds();
-      if (rowBounds.bottom - rowBounds.top > device.height * 0.18) break;
-      if (rowBounds.right - rowBounds.left < device.width * 0.4) continue;
-      for (var i = 0; i < types.length; i++) {
-        var images = row.find(className(types[i]).packageName(app));
-        for (var j = 0; j < images.size(); j++) {
-          var image = images.get(j), rect = image.bounds();
-          var width = rect.right - rect.left, height = rect.bottom - rect.top;
-          var distance = Math.abs(rect.centerY() - markerY);
-          if (width <= 0 || height <= 0 || rect.centerX() <= 0 ||
-              rect.centerY() <= 0 || rect.centerY() >= device.height || width > device.width * 0.35 ||
-              height > device.height * 0.15 || rect.centerX() >= device.width * 0.45 ||
-              rect.centerX() >= marker.centerX() || distance > device.height * 0.06) continue;
-          if (distance < bestDistance) { avatar = image; bestDistance = distance; }
+    try {
+      var row = node.parent();
+      for (var depth = 0; row && depth < 5; depth++, row = row.parent()) {
+        var rowBounds = row.bounds();
+        if (rowBounds.bottom - rowBounds.top > device.height * 0.18) break;
+        if (rowBounds.right - rowBounds.left < device.width * 0.4) continue;
+        for (var i = 0; i < types.length; i++) {
+          var images = row.find(className(types[i]).packageName(app));
+          for (var j = 0; j < images.size(); j++) {
+            var image = images.get(j), rect = image.bounds();
+            var width = rect.right - rect.left, height = rect.bottom - rect.top;
+            var distance = Math.abs(rect.centerY() - markerY);
+            if (width <= 0 || height <= 0 || rect.centerX() <= 0 ||
+                rect.centerY() <= 0 || rect.centerY() >= device.height || width > device.width * 0.35 ||
+                height > device.height * 0.15 || rect.centerX() >= device.width * 0.45 ||
+                rect.centerX() >= marker.centerX() || distance > device.height * 0.06) continue;
+            if (distance < bestDistance) { avatar = image; bestDistance = distance; }
+          }
         }
+        if (avatar) break;
       }
-      if (avatar) break;
+    } catch (error) {
+      if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+      // 某些微信页面的父控件或子控件无法读取时，使用账号标记位置点击头像。
+      avatar = null;
     }
     if (Control.isPaused() || Control.isStopped()) return 'paused';
     if (avatar) {
-      var clickable = avatar.clickable();
+      var clickable, avatarBounds;
+      try {
+        clickable = avatar.clickable();
+        avatarBounds = avatar.bounds();
+      } catch (error) {
+        if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+        avatar = null;
+      }
       if (Control.isPaused() || Control.isStopped()) return 'paused';
-      if (clickable && avatar.click()) return 'clicked';
-      var avatarBounds = avatar.bounds();
-      if (Control.isPaused() || Control.isStopped()) return 'paused';
-      return click(avatarBounds.centerX(), avatarBounds.centerY()) ? 'clicked' : 'failed';
+      if (avatar) {
+        if (clickable && avatar.click()) return 'clicked';
+        if (Control.isPaused() || Control.isStopped()) return 'paused';
+        return click(avatarBounds.centerX(), avatarBounds.centerY()) ? 'clicked' : 'failed';
+      }
     }
     var markerWidth = marker.right - marker.left, markerHeight = marker.bottom - marker.top;
     if (markerY < device.height * 0.15 || markerY > device.height * 0.65 ||
@@ -468,6 +461,13 @@ var WeChat = (function () {
 
 // 点击前收起悬浮窗并重新定位控件；读取控件临时失败时重试一次。
 var Search = (function () {
+  var lastError = '';
+
+  function noteError(error) { lastError = String(error); }
+  function errorMessage(prefix) {
+    return lastError ? prefix + '：' + lastError.replace(/\s+/g, ' ').slice(0, 80) : prefix;
+  }
+
   function run(query, click, clicker) {
     return Control.runIfActive(function () {
       var node;
@@ -475,6 +475,7 @@ var Search = (function () {
         node = query();
       } catch (error) {
         if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+        noteError(error);
         return 'query-error';
       }
       if (Control.isPaused() || Control.isStopped()) return 'paused';
@@ -486,6 +487,7 @@ var Search = (function () {
             node = query();
           } catch (error) {
             if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+            noteError(error);
             return 'query-error';
           }
           if (Control.isPaused() || Control.isStopped()) return 'paused';
@@ -494,6 +496,7 @@ var Search = (function () {
         });
       } catch (error) {
         if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+        noteError(error);
         return 'failed';
       }
     });
@@ -501,10 +504,14 @@ var Search = (function () {
 
   function probe(query, click, clicker) {
     Control.checkpoint();
+    lastError = '';
     var result = run(query, click, clicker);
     if (result === 'query-error') {
       Control.wait(100);
       result = run(query, click, clicker);
+    }
+    if ((result === 'query-error' || result === 'failed') && lastError) {
+      console.error('控件操作失败：' + lastError);
     }
     return result === 'query-error' ? 'error' : result;
   }
@@ -523,7 +530,7 @@ var Search = (function () {
     return 'timeout';
   }
 
-  return { probe: probe, waitFor: waitFor };
+  return { probe: probe, waitFor: waitFor, errorMessage: errorMessage };
 })();
 
 function waitBetweenSteps() {
@@ -625,12 +632,12 @@ function scanAuthorization() {
   while (true) {
     var expired = Search.probe(WeChat.expired, false);
     if (expired === 'found') return exitWeChatAfterExpired();
-    if (expired === 'error' || expired === 'failed') return { ok: false, message: '读取扫码页面失败' };
+    if (expired === 'error' || expired === 'failed') return { ok: false, message: Search.errorMessage('读取失效提示失败') };
     if (expired === 'paused') continue;
 
     var mcnReady = Search.probe(WeChat.mcnLogin, false);
     if (mcnReady === 'error' || mcnReady === 'failed') {
-      return { ok: false, message: '读取扫码页面失败' };
+      return { ok: false, message: Search.errorMessage('读取 MCN 账号失败') };
     }
     if (mcnReady === 'paused') continue;
     if (mcnReady === 'found') {
@@ -641,12 +648,12 @@ function scanAuthorization() {
         Panel.setStatus('等待扫码授权…');
         continue;
       }
-      if (login !== 'clicked') return { ok: false, message: '点击 MCN 账号失败' };
+      if (login !== 'clicked') return { ok: false, message: Search.errorMessage('点击 MCN 账号失败') };
       return finishMcnAuthorization();
     }
 
     var mcnPage = Search.probe(WeChat.mcnPage, false);
-    if (mcnPage === 'error' || mcnPage === 'failed') return { ok: false, message: '读取扫码页面失败' };
+    if (mcnPage === 'error' || mcnPage === 'failed') return { ok: false, message: Search.errorMessage('识别机构页面失败') };
     if (mcnPage === 'paused') continue;
     if (mcnPage === 'found') {
       Panel.setStatus('等待 MCN 账号…');
