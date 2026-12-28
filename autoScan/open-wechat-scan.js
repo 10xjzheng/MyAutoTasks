@@ -2,8 +2,12 @@
 var Config = {
   wechatPackage: 'com.tencent.mm',
   allowButtonId: 'ioo',
+  // scan：扫码授权；switch：切换账号。
+  action: 'scan',
   pageTimeout: 10000,
-  pollInterval: 300
+  pollInterval: 300,
+  switchTimeout: 120000,
+  maxSettingsSwipes: 6
 };
 
 // 控制执行状态；暂停立即生效，超时只计算未暂停的时间。
@@ -142,7 +146,22 @@ var Panel = (function () {
     render();
   }
 
-  return { show: show, setStatus: setStatus };
+  // 坐标点击必须避开悬浮窗；无法读取窗口位置时放弃点击。
+  function safePoint(bounds) {
+    if (!window) return null;
+    var left = window.getX(), top = window.getY();
+    var right = left + window.getWidth(), bottom = top + window.getHeight();
+    if (right <= left || bottom <= top) return null;
+    var xs = [bounds.centerX(), Math.floor(bounds.left + (bounds.right - bounds.left) * 0.75),
+      Math.floor(bounds.left + (bounds.right - bounds.left) * 0.25)];
+    var y = bounds.centerY();
+    for (var i = 0; i < xs.length; i++) {
+      if (xs[i] < left || xs[i] >= right || y < top || y >= bottom) return { x: xs[i], y: y };
+    }
+    return null;
+  }
+
+  return { show: show, setStatus: setStatus, safePoint: safePoint };
 })();
 
 // 微信控件定位：只查询微信包，沿用已验证的按钮及授权条件。
@@ -154,18 +173,24 @@ var WeChat = (function () {
       desc(value).packageName(app).findOnce();
   }
 
-  function discover() {
+  function bottomTab(value) {
     var top = Math.floor(device.height * 0.7);
-    var node = text('发现').packageName(app)
+    var node = text(value).packageName(app)
       .boundsInside(0, top, device.width, device.height).findOnce() ||
-      desc('发现').packageName(app)
+      desc(value).packageName(app)
         .boundsInside(0, top, device.width, device.height).findOnce();
     if (node) return node;
-    node = label('发现');
+    node = label(value);
     if (!node) return null;
     var y = node.bounds().centerY();
     return y >= device.height * 0.65 && y < device.height ? node : null;
   }
+
+  function discover() { return bottomTab('发现'); }
+  function me() { return bottomTab('我'); }
+  function settings() { return label('设置'); }
+  function settingsReady() { return label('账号与安全') || label('通用') || label('切换账号'); }
+  function switchAccountEntry() { return label('切换账号'); }
 
   function scan() {
     return label('扫一扫');
@@ -174,6 +199,85 @@ var WeChat = (function () {
   function hasText(value) {
     return !!(textContains(value).packageName(app).findOnce() ||
       descContains(value).packageName(app).findOnce());
+  }
+
+  function currentAccountMarker() {
+    return textContains('当前使用').packageName(app).findOnce() ||
+      descContains('当前使用').packageName(app).findOnce();
+  }
+
+  function containsLabel(node, value) {
+    var own = String(node.text() || '') + ' ' + String(node.desc() || '');
+    return own.indexOf(value) >= 0 || !node.findByText(value).empty();
+  }
+
+  function isAccountRow(node) {
+    var forbidden = ['当前使用', '添加账号', '添加帐号', '其他账号', '其他帐号', '登录', '退出'];
+    for (var i = 0; i < forbidden.length; i++) {
+      if (containsLabel(node, forbidden[i])) return false;
+    }
+    var images = node.find(className('android.widget.ImageView').packageName(app));
+    var texts = node.find(className('android.widget.TextView').packageName(app));
+    if (images.empty()) return false;
+    for (var j = 0; j < texts.size(); j++) {
+      var textNode = texts.get(j);
+      if (String(textNode.text() || textNode.desc() || '').trim()) return true;
+    }
+    return false;
+  }
+
+  // 只接受“当前使用”账号行下方、同级且形状相近的账号行。
+  function accountBelowCurrent() {
+    var marker = currentAccountMarker();
+    if (!marker) return null;
+    var current = marker;
+    for (var depth = 0; current && depth < 8; depth++) {
+      var parent = current.parent();
+      if (!parent) break;
+      var bounds = current.bounds();
+      var width = bounds.right - bounds.left;
+      var height = bounds.bottom - bounds.top;
+      if (width >= device.width * 0.45 && height >= device.height * 0.025 && height <= device.height * 0.35) {
+        var nearest = null, nearestTop = device.height + 1, ambiguous = false;
+        for (var i = 0; i < parent.childCount(); i++) {
+          var candidate = parent.child(i);
+          if (!candidate) continue;
+          var rect = candidate.bounds();
+          var candidateHeight = rect.bottom - rect.top;
+          if (rect.top < bounds.bottom || rect.bottom > device.height || rect.top < 0 ||
+              rect.right - rect.left < device.width * 0.45 ||
+              Math.abs(rect.left - bounds.left) > device.width * 0.12 ||
+              candidateHeight < height * 0.5 || candidateHeight > height * 2 ||
+              String(candidate.className()) !== String(current.className())) continue;
+          if (rect.top < nearestTop) {
+            nearest = candidate;
+            nearestTop = rect.top;
+            ambiguous = false;
+          } else if (rect.top === nearestTop) {
+            ambiguous = true;
+          }
+        }
+        if (nearest) return !ambiguous && isAccountRow(nearest) ? nearest : null;
+      }
+      current = parent;
+    }
+    return null;
+  }
+
+  function clickAccountRow(node) {
+    if (Control.isPaused() || Control.isStopped()) return 'paused';
+    var clickable = node.clickable();
+    if (Control.isPaused() || Control.isStopped()) return 'paused';
+    if (clickable && node.click()) return 'clicked';
+    var bounds = node.bounds();
+    var point = Panel.safePoint(bounds);
+    if (Control.isPaused() || Control.isStopped()) return 'paused';
+    return point && click(point.x, point.y) ? 'clicked' : 'failed';
+  }
+
+  function homeReady() {
+    if (currentAccountMarker()) return false;
+    return !!(bottomTab('微信') && bottomTab('通讯录') && bottomTab('发现') && bottomTab('我'));
   }
 
   function allow() {
@@ -208,12 +312,15 @@ var WeChat = (function () {
     return click(bounds.centerX(), bounds.centerY()) ? 'clicked' : 'failed';
   }
 
-  return { discover: discover, scan: scan, allow: allow, accessible: accessible, clickNode: clickNode };
+  return { discover: discover, me: me, settings: settings, settingsReady: settingsReady,
+    switchAccountEntry: switchAccountEntry, currentAccountMarker: currentAccountMarker,
+    accountBelowCurrent: accountBelowCurrent, clickAccountRow: clickAccountRow,
+    homeReady: homeReady, scan: scan, allow: allow, accessible: accessible, clickNode: clickNode };
 })();
 
 // 查找与点击期间保持悬浮窗显示；读取控件临时失败时重试一次。
 var Search = (function () {
-  function run(query, click) {
+  function run(query, click, clicker) {
     return Control.runIfActive(function () {
       var node;
       try {
@@ -226,7 +333,7 @@ var Search = (function () {
       if (!node) return 'missing';
       if (!click) return 'found';
       try {
-        return WeChat.clickNode(node);
+        return (clicker || WeChat.clickNode)(node);
       } catch (error) {
         if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
         return 'failed';
@@ -234,21 +341,21 @@ var Search = (function () {
     });
   }
 
-  function probe(query, click) {
+  function probe(query, click, clicker) {
     Control.checkpoint();
-    var result = run(query, click);
+    var result = run(query, click, clicker);
     if (result === 'query-error') {
       Control.wait(100);
-      result = run(query, click);
+      result = run(query, click, clicker);
     }
     return result === 'query-error' ? 'error' : result;
   }
 
-  function waitFor(query, timeout, click) {
+  function waitFor(query, timeout, click, clicker) {
     var start = Control.activeNow();
     while (timeout === null || Control.activeNow() - start < timeout) {
       Control.checkpoint();
-      var result = probe(query, click);
+      var result = probe(query, click, clicker);
       if (result === 'found' || result === 'clicked' || result === 'failed' || result === 'error') return result;
       var part = timeout === null ? Config.pollInterval :
         Math.min(Config.pollInterval, timeout - (Control.activeNow() - start));
@@ -269,6 +376,159 @@ function finish(message) {
   Panel.setStatus(message);
   toast(message);
   Control.wait(5000);
+}
+
+function openWeChat() {
+  Panel.setStatus('正在启动微信…');
+  while (true) {
+    Control.checkpoint();
+    var needsLaunch = !WeChat.accessible();
+    if (Control.isPaused()) continue;
+    var started = Control.runIfActive(function () {
+      if (Control.isPaused()) return 'paused';
+      if (needsLaunch) launchApp('微信');
+      return 'ready';
+    });
+    if (started !== 'paused') break;
+  }
+  waitBetweenSteps();
+}
+
+// 依次打开微信扫一扫，等待用户扫码并确认授权。
+function scanAuthorization() {
+  openWeChat();
+  Panel.setStatus('正在进入发现…');
+  var discoverResult = Search.waitFor(WeChat.discover, Config.pageTimeout, true);
+  if (discoverResult !== 'clicked') {
+    return { ok: false, message: discoverResult === 'error' ? '读取微信界面失败' :
+      (discoverResult === 'failed' ? '点击“发现”失败' : '未找到微信“发现”') };
+  }
+  waitBetweenSteps();
+
+  Panel.setStatus('正在打开扫一扫…');
+  var scanResult = Search.waitFor(WeChat.scan, Config.pageTimeout, true);
+  if (scanResult !== 'clicked') {
+    return { ok: false, message: scanResult === 'error' ? '读取微信界面失败' :
+      (scanResult === 'failed' ? '点击“扫一扫”失败' : '未找到微信“扫一扫”') };
+  }
+  waitBetweenSteps();
+
+  while (true) {
+    Panel.setStatus('等待扫码授权…');
+    if (Search.waitFor(WeChat.allow, null, false) !== 'found') {
+      return { ok: false, message: '读取授权页面失败' };
+    }
+    Panel.setStatus('正在点击允许…');
+    waitBetweenSteps();
+    var result = Search.probe(WeChat.allow, true);
+    if (result === 'paused' || result === 'missing') continue;
+    if (result !== 'clicked') {
+      return { ok: false, message: '点击“允许”失败' };
+    }
+    break;
+  }
+
+  Panel.setStatus('正在检查授权结果…');
+  waitBetweenSteps();
+  var remains;
+  do {
+    Control.checkpoint();
+    remains = Search.probe(WeChat.allow, false);
+  } while (remains === 'paused');
+  if (remains === 'error' || remains === 'failed') return { ok: false, message: '无法确认授权，请检查' };
+  return remains === 'found' ? { ok: false, message: '允许按钮仍在，请检查' } :
+    { ok: true, message: '已点击允许，请确认结果' };
+}
+
+function switchEntryInSettings() {
+  var swipes = 0;
+  while (swipes <= Config.maxSettingsSwipes) {
+    var found = Search.probe(WeChat.switchAccountEntry, false);
+    if (found === 'found') return 'found';
+    if (found === 'error' || found === 'failed') return 'error';
+    if (found === 'paused') continue;
+    if (swipes === Config.maxSettingsSwipes) break;
+
+    var moved;
+    try {
+      moved = Control.runIfActive(function () {
+        if (!WeChat.settings()) return 'missing-page';
+        if (Control.isPaused() || Control.isStopped()) return 'paused';
+        var x = Math.floor(device.width * 0.8);
+        return swipe(x, Math.floor(device.height * 0.78), x,
+          Math.floor(device.height * 0.32), 600) ? 'swiped' : 'failed';
+      });
+    } catch (error) {
+      if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+      return 'error';
+    }
+    if (moved === 'paused') continue;
+    if (moved !== 'swiped') return 'error';
+    swipes++;
+    waitBetweenSteps();
+  }
+  return 'timeout';
+}
+
+function waitForWeChatHome() {
+  var start = Control.activeNow();
+  var consecutive = 0;
+  while (Control.activeNow() - start < Config.switchTimeout) {
+    Control.checkpoint();
+    var result = Search.probe(WeChat.homeReady, false);
+    if (result === 'error' || result === 'failed') return 'error';
+    if (result === 'found') {
+      consecutive++;
+      if (consecutive >= 2) return 'found';
+    } else {
+      consecutive = 0;
+    }
+    Control.wait(500);
+  }
+  return 'timeout';
+}
+
+// 选择“当前使用”账号下方的账号，并等待微信首页稳定出现。
+function switchWeChatAccount() {
+  openWeChat();
+  Panel.setStatus('正在打开“我”…');
+  if (Search.waitFor(WeChat.me, Config.pageTimeout, true) !== 'clicked') {
+    return { ok: false, message: '未能打开微信“我”' };
+  }
+  waitBetweenSteps();
+
+  Panel.setStatus('正在打开设置…');
+  if (Search.waitFor(WeChat.settings, Config.pageTimeout, true) !== 'clicked') {
+    return { ok: false, message: '未能打开微信设置' };
+  }
+  waitBetweenSteps();
+  if (Search.waitFor(WeChat.settingsReady, Config.pageTimeout, false) !== 'found') {
+    return { ok: false, message: '未识别到微信设置页' };
+  }
+
+  Panel.setStatus('正在查找切换账号…');
+  if (switchEntryInSettings() !== 'found' ||
+      Search.waitFor(WeChat.switchAccountEntry, Config.pageTimeout, true) !== 'clicked') {
+    return { ok: false, message: '未能打开切换账号' };
+  }
+  waitBetweenSteps();
+  if (Search.waitFor(WeChat.currentAccountMarker, Config.pageTimeout, false) !== 'found') {
+    return { ok: false, message: '未找到当前使用账号' };
+  }
+
+  Panel.setStatus('正在选择下方账号…');
+  var accountResult = Search.waitFor(WeChat.accountBelowCurrent, Config.pageTimeout, true, WeChat.clickAccountRow);
+  if (accountResult !== 'clicked') {
+    return { ok: false, message: accountResult === 'failed' ? '点击账号失败，请检查悬浮窗' :
+      (accountResult === 'error' ? '读取账号列表失败' : '未找到明确的下方账号') };
+  }
+  waitBetweenSteps();
+  Panel.setStatus('等待切换到微信首页…');
+  var homeResult = waitForWeChatHome();
+  if (homeResult !== 'found') {
+    return { ok: false, message: homeResult === 'error' ? '读取微信首页失败' : '未返回首页，请检查微信验证' };
+  }
+  return { ok: true, message: '已返回微信首页，请确认账号' };
 }
 
 function run() {
@@ -292,63 +552,15 @@ function run() {
   } catch (error) {
     if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
   }
-  while (true) {
-    Control.checkpoint();
-    var needsLaunch = !WeChat.accessible();
-    if (Control.isPaused()) continue;
-    var started = Control.runIfActive(function () {
-      if (Control.isPaused()) return 'paused';
-      if (needsLaunch) launchApp('微信');
-      return 'ready';
-    });
-    if (started !== 'paused') break;
+  var result;
+  if (Config.action === 'switch') {
+    result = switchWeChatAccount();
+  } else if (Config.action === 'scan') {
+    result = scanAuthorization();
+  } else {
+    result = { ok: false, message: '不支持的执行模式' };
   }
-  waitBetweenSteps();
-
-  Panel.setStatus('正在进入发现…');
-  var discoverResult = Search.waitFor(WeChat.discover, Config.pageTimeout, true);
-  if (discoverResult !== 'clicked') {
-    finish(discoverResult === 'error' ? '读取微信界面失败' :
-      (discoverResult === 'failed' ? '点击“发现”失败' : '未找到微信“发现”'));
-    return;
-  }
-  waitBetweenSteps();
-
-  Panel.setStatus('正在打开扫一扫…');
-  var scanResult = Search.waitFor(WeChat.scan, Config.pageTimeout, true);
-  if (scanResult !== 'clicked') {
-    finish(scanResult === 'error' ? '读取微信界面失败' :
-      (scanResult === 'failed' ? '点击“扫一扫”失败' : '未找到微信“扫一扫”'));
-    return;
-  }
-  waitBetweenSteps();
-
-  while (true) {
-    Panel.setStatus('等待扫码授权…');
-    if (Search.waitFor(WeChat.allow, null, false) !== 'found') {
-      finish('读取授权页面失败');
-      return;
-    }
-    Panel.setStatus('正在点击允许…');
-    waitBetweenSteps();
-    var result = Search.probe(WeChat.allow, true);
-    if (result === 'paused' || result === 'missing') continue;
-    if (result !== 'clicked') {
-      finish('点击“允许”失败');
-      return;
-    }
-    break;
-  }
-
-  Panel.setStatus('正在检查授权结果…');
-  waitBetweenSteps();
-  var remains;
-  do {
-    Control.checkpoint();
-    remains = Search.probe(WeChat.allow, false);
-  } while (remains === 'paused');
-  if (remains === 'error' || remains === 'failed') finish('无法确认授权，请检查');
-  else finish(remains === 'found' ? '允许按钮仍在，请检查' : '已点击允许，请确认结果');
+  finish(result.message);
 }
 
 run();
