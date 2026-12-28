@@ -8,7 +8,9 @@ var Config = {
   mcnPageTimeout: 60000,
   pollInterval: 300,
   switchTimeout: 120000,
-  maxSettingsSwipes: 6
+  maxSettingsSwipes: 6,
+  maxBackSteps: 12,
+  maxForegroundRetries: 5
 };
 // 在 Hamibot 脚本配置中可用 action 覆盖默认流程。
 if (hamibot.env && hamibot.env.action) Config.action = String(hamibot.env.action);
@@ -234,8 +236,10 @@ var WeChat = (function () {
     return first;
   }
 
-  function mcnLogin() { return firstOnScreenLabel('服务商'); }
-  function mcnDone() { return label('已完成'); }
+  function expired() { return hasText('二维码已失效'); }
+  function mcnLogin() { return expired() ? null : firstOnScreenLabel('服务商'); }
+  function mcnDone() { return expired() ? null : label('已完成'); }
+  function mcnDoneOrExpired() { return expired() || mcnDone(); }
 
   function hasText(value) {
     return !!(textContains(value).packageName(app).findOnce() ||
@@ -331,7 +335,45 @@ var WeChat = (function () {
 
   // 微信内部 ID 可能复用，机构页出现“服务商”时优先处理机构登录。
   function providerAllow() {
-    return mcnLogin() ? null : allow();
+    return expired() || mcnLogin() ? null : allow();
+  }
+
+  // 只使用处于活跃或焦点状态的应用窗口，避免悬浮窗或后台微信干扰。
+  function foregroundPackage() {
+    var active = null, focused = null, activeConflict = false, focusedConflict = false;
+    var activeUnknown = false, focusedUnknown = false;
+    var windows = auto.windows || [];
+    for (var i = 0; i < windows.length; i++) {
+      var window = windows[i];
+      if (!window || window.getType() !== 1) continue; // TYPE_APPLICATION
+      var isActive = window.isActive(), isFocused = window.isFocused();
+      if (!isActive && !isFocused) continue;
+      var root = window.getRoot();
+      var name = root && root.getPackageName();
+      if (!name) {
+        if (isActive) activeUnknown = true;
+        if (isFocused) focusedUnknown = true;
+        continue;
+      }
+      name = String(name);
+      if (isActive) {
+        if (active && active !== name) activeConflict = true;
+        active = name;
+      }
+      if (isFocused) {
+        if (focused && focused !== name) focusedConflict = true;
+        focused = name;
+      }
+    }
+    if (activeConflict || activeUnknown) return null;
+    if (active) return active;
+    if (focusedConflict || focusedUnknown) return null;
+    if (focused) return focused;
+
+    // 活跃根节点只能用于确认仍在微信；其他包可能来自悬浮窗。
+    var activeRoot = auto.rootInActiveWindow;
+    var rootName = activeRoot && activeRoot.packageName();
+    return rootName && String(rootName) === app ? app : null;
   }
 
   function accessible() {
@@ -361,7 +403,8 @@ var WeChat = (function () {
     switchAccountEntry: switchAccountEntry, currentAccountMarker: currentAccountMarker,
     accountBelowCurrent: accountBelowCurrent, clickAccountRow: clickAccountRow,
     homeReady: homeReady, scan: scan, allow: allow, providerAllow: providerAllow,
-    mcnLogin: mcnLogin, mcnDone: mcnDone,
+    expired: expired, foregroundPackage: foregroundPackage,
+    mcnLogin: mcnLogin, mcnDone: mcnDone, mcnDoneOrExpired: mcnDoneOrExpired,
     accessible: accessible, clickNode: clickNode };
 })();
 
@@ -472,12 +515,61 @@ function openWeChatScanner() {
   return { ok: true };
 }
 
+// 每次返回前都确认微信是前台应用，避免继续操作其他应用。
+function exitWeChatAfterExpired() {
+  Panel.setStatus('二维码已失效，正在退出微信…');
+  var steps = 0, unknown = 0;
+  while (true) {
+    Control.checkpoint();
+    var result;
+    try {
+      result = Panel.withHidden(function () {
+        if (Control.isPaused() || Control.isStopped()) return 'paused';
+        var foreground;
+        try {
+          foreground = WeChat.foregroundPackage();
+        } catch (error) {
+          if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+          return 'unknown';
+        }
+        if (!foreground) return 'unknown';
+        if (foreground !== Config.wechatPackage) return 'exited';
+        if (steps >= Config.maxBackSteps) return 'limit';
+        if (Control.isPaused() || Control.isStopped()) return 'paused';
+        return back() ? 'back' : 'failed';
+      });
+    } catch (error) {
+      if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+      return { ok: false, message: '二维码已失效，无法判断微信状态' };
+    }
+    if (result === 'paused') continue;
+    if (result === 'exited') return { ok: false, message: '二维码已失效，已退出微信' };
+    if (result === 'limit') return { ok: false, message: '二维码已失效，未能退出微信' };
+    if (result === 'failed') return { ok: false, message: '二维码已失效，返回操作失败' };
+    if (result === 'unknown') {
+      if (++unknown >= Config.maxForegroundRetries) {
+        return { ok: false, message: '二维码已失效，无法确认当前应用' };
+      }
+      Control.wait(Config.pollInterval);
+      continue;
+    }
+    unknown = 0;
+    steps++;
+    waitBetweenSteps();
+  }
+}
+
 // 根据扫码后出现的控件自动选择授权流程。
 function scanAuthorization() {
   var scanner = openWeChatScanner();
   if (!scanner.ok) return scanner;
   Panel.setStatus('等待扫码授权…');
   while (true) {
+    var expired = Search.probe(WeChat.expired, false);
+    if (expired === 'found') return exitWeChatAfterExpired();
+    if (expired === 'error' || expired === 'failed') return { ok: false, message: '读取扫码页面失败' };
+    if (expired === 'paused') continue;
+
     var mcnReady = Search.probe(WeChat.mcnLogin, false);
     if (mcnReady === 'error' || mcnReady === 'failed') {
       return { ok: false, message: '读取扫码页面失败' };
@@ -520,6 +612,12 @@ function scanAuthorization() {
 
   Panel.setStatus('正在检查授权结果…');
   waitBetweenSteps();
+  var expired;
+  do {
+    expired = Search.probe(WeChat.expired, false);
+  } while (expired === 'paused');
+  if (expired === 'found') return exitWeChatAfterExpired();
+  if (expired === 'error' || expired === 'failed') return { ok: false, message: '无法确认授权，请检查' };
   var remains;
   do {
     Control.checkpoint();
@@ -533,13 +631,26 @@ function scanAuthorization() {
 // MCN 机构登录后等待并点击已完成。
 function finishMcnAuthorization() {
   Panel.setStatus('等待“已完成”…');
-  var doneReady = Search.waitFor(WeChat.mcnDone, Config.mcnPageTimeout, false);
-  if (doneReady !== 'found') return { ok: false, message: '未找到“已完成”，请检查' };
-  waitBetweenSteps();
-  Panel.setStatus('正在点击“已完成”…');
-  var done = Search.waitFor(WeChat.mcnDone, Config.pageTimeout, true);
-  if (done !== 'clicked') return { ok: false, message: '点击“已完成”失败' };
-  return { ok: true, message: '已点击“已完成”，请确认结果' };
+  var start = Control.activeNow();
+  while (Control.activeNow() - start < Config.mcnPageTimeout) {
+    var remaining = Config.mcnPageTimeout - (Control.activeNow() - start);
+    var ready = Search.waitFor(WeChat.mcnDoneOrExpired, remaining, false);
+    if (ready !== 'found') return { ok: false, message: '未找到“已完成”，请检查' };
+    var expired = Search.probe(WeChat.expired, false);
+    if (expired === 'found') return exitWeChatAfterExpired();
+    if (expired === 'error' || expired === 'failed') return { ok: false, message: '读取扫码页面失败' };
+    if (expired === 'paused') continue;
+    waitBetweenSteps();
+    Panel.setStatus('正在点击“已完成”…');
+    var done = Search.probe(WeChat.mcnDone, true);
+    if (done === 'paused' || done === 'missing') {
+      Panel.setStatus('等待“已完成”…');
+      continue;
+    }
+    if (done !== 'clicked') return { ok: false, message: '点击“已完成”失败' };
+    return { ok: true, message: '已点击“已完成”，请确认结果' };
+  }
+  return { ok: false, message: '未找到“已完成”，请检查' };
 }
 
 function switchEntryInSettings() {

@@ -30,6 +30,7 @@ function simulate(options) {
   let closeCount = 0;
   let hidden = false, touchable = true, hideCount = 0, restoreCount = 0;
   let scanErrorThrown = false;
+  let backs = 0, pauseBacks = null;
   const clicks = [];
   const statuses = [];
   const toasts = [];
@@ -53,7 +54,8 @@ function simulate(options) {
         clicks.push([screen, name, now]);
         if (name === '发现') screen = 'discover';
         if (name === '扫一扫') { screen = 'scanning'; scanAt = now; }
-        if (name === '允许' && !options.clickStays) screen = 'done';
+        if (name === '允许' && options.expireAfterAllow) screen = 'expired';
+        else if (name === '允许' && !options.clickStays) screen = 'done';
         if (name === '服务商') {clicks[clicks.length - 1].push(index); screen = 'mcnPending'; mcnLoginAt = now;}
         if (name === '已完成') screen = 'mcnDone';
         return true;
@@ -64,6 +66,8 @@ function simulate(options) {
 
   function lookup(type, value) {
     if (!available()) return null;
+    if (screen === 'expired' && value === '二维码已失效' &&
+        (options.expiredDesc ? type === 'descContains' : type === 'textContains')) return node('二维码已失效');
     if (options.missingWhenHidden && hidden && value === '发现') return null;
     if (options.failVerification && screen === 'auth' && clicks.some(x => x[1] === '允许')) throw Error('授权节点读取失败');
     if (options.errorOnVisibleScan && !scanErrorThrown && screen === 'discover' && value === '扫一扫' && activeWindow) {
@@ -81,7 +85,8 @@ function simulate(options) {
     if (options.pauseBeforeDiscovery && !resumed && value === '发现') return null;
     if (type === 'desc' || type === 'descContains') return null;
     if (type === 'id') {
-      const hasId = screen === 'auth' || (screen === 'mcnList' && options.mcnHasReusedId);
+      const hasId = screen === 'auth' || (screen === 'mcnList' && options.mcnHasReusedId) ||
+        (screen === 'expired' && options.expiredHasReusedId);
       return hasId && (value === 'ioo' || value === wx + ':id/ioo') ? node('允许') : null;
     }
     if (type === 'text') {
@@ -100,7 +105,7 @@ function simulate(options) {
       find() {
         if (options.mcnQueryError && screen === 'auth') throw Error('机构控件读取失败');
         let nodes = [];
-        if (screen === 'mcnList' && value === '服务商' &&
+        if ((screen === 'mcnList' || (screen === 'expired' && options.expiredHasMcn)) && value === '服务商' &&
             (options.mcnDesc ? type === 'desc' : type === 'text')) {
           nodes = [node('服务商', 1), node('服务商', -1), node('服务商', 2), node('服务商', 0)];
         }
@@ -157,12 +162,17 @@ function simulate(options) {
       triggered = true; activeWindow.exitButton.handler();
     }
     if (screen === 'scanning' && now - scanAt >= 4000) {
-      screen = options.qrType === 'mcn' ? 'mcnList' : options.qrType === 'unknown' ? 'unknown' : 'auth';
+      screen = options.qrType === 'mcn' ? 'mcnList' : options.qrType === 'expired' ? 'expired' :
+        options.qrType === 'unknown' ? 'unknown' : 'auth';
     }
     if (options.exitOnUnknown && screen === 'unknown' && now - scanAt >= 10000) activeWindow.exitButton.handler();
+    if (screen === 'mcnPending' && options.expireMcnWait && now - mcnLoginAt >= 1000) screen = 'expired';
     if (screen === 'mcnPending' && !options.noMcnDone && now - mcnLoginAt >= 4000) screen = 'mcnComplete';
     if (options.toMcnBeforeClick && screen === 'auth' && status === '正在点击允许…') screen = 'mcnList';
     if (options.toProviderBeforeClick && screen === 'mcnList' && status === '正在点击服务商…') screen = 'auth';
+    if (options.expireBeforeAllowClick && screen === 'auth' && status === '正在点击允许…') screen = 'expired';
+    if (options.expireBeforeMcnClick && screen === 'mcnList' && status === '正在点击服务商…') screen = 'expired';
+    if (options.expireBeforeDoneClick && screen === 'mcnComplete' && status === '正在点击“已完成”…') screen = 'expired';
     if (options.pauseBeforeDiscovery && !triggered && status === '正在进入发现…' && activeWindow && !hidden) {
       triggered = true;
       pauseAt = now;
@@ -177,10 +187,14 @@ function simulate(options) {
     } else if (options.pauseAtMcn && !triggered && status === '正在点击服务商…' && activeWindow && !hidden) {
       triggered = true; pauseAt = now; pauseClicks = clicks.length;
       activeWindow.pauseButton.handler();
+    } else if (options.pauseOnExit && !triggered && status === '二维码已失效，正在退出微信…' && activeWindow && !hidden) {
+      triggered = true; pauseAt = now; pauseClicks = clicks.length; pauseBacks = backs;
+      activeWindow.pauseButton.handler();
     }
     if (pauseAt !== null && !resumed && !hidden) {
       assert(activeWindow, '暂停期间控制按钮不可见');
       assert.strictEqual(clicks.length, pauseClicks, '暂停期间触发了点击');
+      if (pauseBacks !== null) assert.strictEqual(backs, pauseBacks, '暂停期间触发返回');
       if (options.exitWhilePaused && now - pauseAt >= 600) {
         activeWindow.exitButton.handler();
       }
@@ -200,7 +214,24 @@ function simulate(options) {
     Date: class extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } },
     Math,
     device: {width: 1080, height: 2400},
-    auto: {waitFor(){}, setWindowFilter(fn) { assert.strictEqual(fn({}), true); }},
+    auto: {
+      waitFor(){}, setWindowFilter(fn) { assert.strictEqual(fn({}), true); },
+      get windows() {
+        if (options.foregroundUnknown || (options.foregroundUnknownAfter && backs >= options.foregroundUnknownAfter)) return [];
+        function window(type, pkg, active, focused) {
+          return {getType: () => type, isActive: () => active, isFocused: () => focused,
+            getRoot: () => ({getPackageName: () => pkg})};
+        }
+        const foreground = screen === 'outside' ? 'com.android.launcher' : wx;
+        const result = [window(4, 'com.hamibot', true, false), window(1, foreground, true, true)];
+        if (screen === 'outside') result.push(window(1, wx, false, false));
+        return result;
+      },
+      get rootInActiveWindow() {
+        return options.foregroundUnknown || (options.foregroundUnknownAfter && backs >= options.foregroundUnknownAfter) ? null :
+          {packageName: () => screen === 'outside' ? 'com.android.launcher' : wx};
+      }
+    },
     threads: {
       atomic(initial) {
         let value = initial;
@@ -239,6 +270,14 @@ function simulate(options) {
     textContains: s => selector('textContains', s),
     descContains: s => selector('descContains', s),
     id: s => selector('id', s),
+    back() {
+      assert(hidden && !touchable, '返回前悬浮窗未收起');
+      assert.notStrictEqual(screen, 'outside', '离开微信后不应继续返回');
+      backs++;
+      if (options.backFails) return false;
+      if (!options.neverLeave) screen = ['scan-return', 'discover-return', 'home', 'outside'][Math.min(backs - 1, 3)];
+      return true;
+    },
     click() { throw Error('不应使用坐标后备'); }
   };
   const vmContext = vm.createContext(context);
@@ -247,7 +286,7 @@ function simulate(options) {
   } catch (error) {
     if (!((options.exitWhilePaused || options.exitDuringHidden || options.exitOnUnknown || options.failRestore) && error.message === '用户退出')) throw error;
   }
-  return {screen, clicks, statuses, toasts, uiEvents, triggered, resumed, now, afterResumeAt, launchAt, closeCount, hidden, touchable, hideCount, restoreCount};
+  return {screen, clicks, statuses, toasts, uiEvents, triggered, resumed, now, afterResumeAt, launchAt, closeCount, hidden, touchable, hideCount, restoreCount, backs};
 }
 
 const normal = simulate({overlayBlocks: false});
@@ -367,4 +406,39 @@ assert.deepStrictEqual(unknown.clicks.map(x => x[1]), ['发现', '扫一扫']);
 const mcnQueryError = simulate({mcnQueryError: true});
 assert(mcnQueryError.statuses.includes('读取扫码页面失败'));
 assert.deepStrictEqual(mcnQueryError.clicks.map(x => x[1]), ['发现', '扫一扫']);
+
+for (const options of [
+  {qrType: 'expired'}, {qrType: 'expired', expiredDesc: true},
+  {qrType: 'expired', expiredHasMcn: true, expiredHasReusedId: true},
+  {expireBeforeAllowClick: true}, {qrType: 'mcn', expireBeforeMcnClick: true},
+  {qrType: 'mcn', expireMcnWait: true}, {qrType: 'mcn', expireBeforeDoneClick: true},
+  {qrType: 'expired', pauseOnExit: true}
+]) {
+  const expired = simulate(options);
+  assert.strictEqual(expired.screen, 'outside');
+  assert.strictEqual(expired.backs, 4);
+  assert(expired.statuses.includes('二维码已失效，已退出微信'));
+  assert(!expired.hidden && expired.touchable);
+  assert(!expired.clicks.some(x => x[1] === '允许' || x[1] === '已完成'));
+}
+
+const expiredAfterAllow = simulate({expireAfterAllow: true});
+assert.strictEqual(expiredAfterAllow.backs, 4);
+assert(expiredAfterAllow.statuses.includes('二维码已失效，已退出微信'));
+
+const unknownForeground = simulate({qrType: 'expired', foregroundUnknown: true});
+assert.strictEqual(unknownForeground.backs, 0);
+assert(unknownForeground.statuses.includes('二维码已失效，无法确认当前应用'));
+
+const unknownAfterBack = simulate({qrType: 'expired', foregroundUnknownAfter: 2});
+assert.strictEqual(unknownAfterBack.backs, 2);
+assert(unknownAfterBack.statuses.includes('二维码已失效，无法确认当前应用'));
+
+const blockedBack = simulate({qrType: 'expired', backFails: true});
+assert.strictEqual(blockedBack.backs, 1);
+assert(blockedBack.statuses.includes('二维码已失效，返回操作失败'));
+
+const noExit = simulate({qrType: 'expired', neverLeave: true});
+assert.strictEqual(noExit.backs, 12);
+assert(noExit.statuses.includes('二维码已失效，未能退出微信'));
 console.log('通过：服务商及 MCN 扫码流程、暂停、退出、异常恢复及超时。');
