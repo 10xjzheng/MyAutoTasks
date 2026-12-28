@@ -43,11 +43,28 @@ function simulate(options) {
   }
 
   function node(name, index) {
-    const top = name === '服务商' ? (index === -1 ? -500 : index === 2 ? 2500 : index === 0 ? 400 : 800) : 1900;
+    const accountNode = name === 'MCN账号' || name === '头像';
+    const top = accountNode ? (index === -1 ? -500 : index === 2 ? 2500 : index === 0 ? 700 : 1100) :
+      name === '创建新MCN账号' ? 1400 : 1900;
+    const left = name === '头像' ? 120 : name === 'MCN账号' ? 780 : 100;
+    const right = name === '头像' ? 220 : name === 'MCN账号' ? 1000 : 900;
+    const row = {
+      text: () => '', desc: () => '', parent: () => null,
+      bounds: () => ({left: 40, right: 1040, top: top - 50, bottom: top + 150}),
+      findByText: () => ({empty: () => true}),
+      find(query) {
+        const images = !options.noAvatar && query.kind === 'className' && query.value === 'android.widget.ImageView' ?
+          [node('头像', index)] : [];
+        return {size: () => images.length, get: i => images[i]};
+      }
+    };
     return {
-      clickable: () => true,
-      bounds: () => ({top, bottom: top + 100, left: 100, right: 900,
-        centerX: () => 540, centerY: () => top + 50}),
+      text: () => name,
+      desc: () => '',
+      findByText: value => ({empty: () => name.indexOf(value) < 0}),
+      clickable: () => name === 'MCN账号' ? false : name === '头像' ? !options.avatarNotClickable : true,
+      bounds: () => ({top, bottom: top + 100, left, right,
+        centerX: () => Math.floor((left + right) / 2), centerY: () => top + 50}),
       click() {
         assert(hidden && !touchable, '点击前悬浮窗未收起');
         if (options.failClick && name === '发现') throw Error('点击失败');
@@ -56,18 +73,23 @@ function simulate(options) {
         if (name === '扫一扫') { screen = 'scanning'; scanAt = now; }
         if (name === '允许' && options.expireAfterAllow) screen = 'expired';
         else if (name === '允许' && !options.clickStays) screen = 'done';
-        if (name === '服务商') {clicks[clicks.length - 1].push(index); screen = 'mcnPending'; mcnLoginAt = now;}
+        if (name === '头像') {clicks[clicks.length - 1].push(index); screen = 'mcnPending'; mcnLoginAt = now;}
         if (name === '已完成') screen = 'mcnDone';
         return true;
       },
-      parent: () => null
+      parent: () => name === 'MCN账号' ? row : null
     };
   }
 
   function lookup(type, value) {
     if (!available()) return null;
+    if (options.mcnQueryError && screen === 'auth' && value === '轻触头像登录机构管理平台') throw Error('机构页面读取失败');
     if (screen === 'expired' && value === '二维码已失效' &&
         (options.expiredDesc ? type === 'descContains' : type === 'textContains')) return node('二维码已失效');
+    if (!options.noHeader && screen === 'mcnList' && value === '轻触头像登录机构管理平台' &&
+        (options.headerDesc ? type === 'descContains' : type === 'textContains')) return node('机构标题');
+    if (screen === 'mcnList' && type === 'textContains' &&
+        (value === '创建新MCN账号' || value === '取消登录')) return node(value);
     if (options.missingWhenHidden && hidden && value === '发现') return null;
     if (options.failVerification && screen === 'auth' && clicks.some(x => x[1] === '允许')) throw Error('授权节点读取失败');
     if (options.errorOnVisibleScan && !scanErrorThrown && screen === 'discover' && value === '扫一扫' && activeWindow) {
@@ -98,16 +120,28 @@ function simulate(options) {
   }
 
   function selector(type, value) {
+    let requiredText = null;
     return {
+      kind: type, value,
       packageName(pkg) { assert.strictEqual(pkg, wx); return this; },
       boundsInside() { return this; },
+      text(value) { requiredText = value; return this; },
       findOnce() { return lookup(type, value); },
       find() {
-        if (options.mcnQueryError && screen === 'auth') throw Error('机构控件读取失败');
         let nodes = [];
-        if ((screen === 'mcnList' || (screen === 'expired' && options.expiredHasMcn)) && value === '服务商' &&
-            (options.mcnDesc ? type === 'desc' : type === 'text')) {
-          nodes = [node('服务商', 1), node('服务商', -1), node('服务商', 2), node('服务商', 0)];
+        if (screen === 'mcnList' && type === 'className' && value === 'android.widget.TextView' && requiredText === 'MCN账号') {
+          if (!options.noAccount) {
+            nodes = [node('MCN账号', 1), node('MCN账号', -1), node('MCN账号', 2), node('MCN账号', 0)];
+          }
+          const createParent = node('创建新MCN账号');
+          const createChild = node('MCN账号', 3);
+          createChild.parent = () => createParent;
+          nodes.push(createChild);
+        }
+        if (screen === 'mcnList' && options.superAdminPresent && type === 'className' &&
+            value === 'android.widget.TextView' && requiredText === '超级管理员') nodes.push(node('超级管理员'));
+        if (screen === 'mcnList' && type === 'className' && value === 'android.widget.ImageView' && !options.noAvatar) {
+          nodes = [node('头像', 1), node('头像', 0)];
         }
         return {size: () => nodes.length, get: i => nodes[i]};
       }
@@ -169,9 +203,9 @@ function simulate(options) {
     if (screen === 'mcnPending' && options.expireMcnWait && now - mcnLoginAt >= 1000) screen = 'expired';
     if (screen === 'mcnPending' && !options.noMcnDone && now - mcnLoginAt >= 4000) screen = 'mcnComplete';
     if (options.toMcnBeforeClick && screen === 'auth' && status === '正在点击允许…') screen = 'mcnList';
-    if (options.toProviderBeforeClick && screen === 'mcnList' && status === '正在点击服务商…') screen = 'auth';
+    if (options.toProviderBeforeClick && screen === 'mcnList' && status === '正在点击第一个 MCN 账号…') screen = 'auth';
     if (options.expireBeforeAllowClick && screen === 'auth' && status === '正在点击允许…') screen = 'expired';
-    if (options.expireBeforeMcnClick && screen === 'mcnList' && status === '正在点击服务商…') screen = 'expired';
+    if (options.expireBeforeMcnClick && screen === 'mcnList' && status === '正在点击第一个 MCN 账号…') screen = 'expired';
     if (options.expireBeforeDoneClick && screen === 'mcnComplete' && status === '正在点击“已完成”…') screen = 'expired';
     if (options.pauseBeforeDiscovery && !triggered && status === '正在进入发现…' && activeWindow && !hidden) {
       triggered = true;
@@ -184,7 +218,7 @@ function simulate(options) {
       pauseClicks = clicks.length;
       activeWindow.pauseButton.handler();
       if (options.changePageWhilePaused) screen = 'changed';
-    } else if (options.pauseAtMcn && !triggered && status === '正在点击服务商…' && activeWindow && !hidden) {
+    } else if (options.pauseAtMcn && !triggered && status === '正在点击第一个 MCN 账号…' && activeWindow && !hidden) {
       triggered = true; pauseAt = now; pauseClicks = clicks.length;
       activeWindow.pauseButton.handler();
     } else if (options.pauseOnExit && !triggered && status === '二维码已失效，正在退出微信…' && activeWindow && !hidden) {
@@ -206,6 +240,9 @@ function simulate(options) {
     }
     if (options.changePageWhilePaused && resumed && screen === 'changed' && now - afterResumeAt >= 1200) {
       screen = 'auth';
+    }
+    if (options.exitOnNoAccount && screen === 'mcnList' && status === '等待 MCN 账号…' && now - scanAt >= 10000) {
+      activeWindow.exitButton.handler();
     }
     if (now > 1700000200000) throw Error('测试超时：' + JSON.stringify({screen, status, clicks}));
   }
@@ -270,6 +307,7 @@ function simulate(options) {
     textContains: s => selector('textContains', s),
     descContains: s => selector('descContains', s),
     id: s => selector('id', s),
+    className: s => selector('className', s),
     back() {
       assert(hidden && !touchable, '返回前悬浮窗未收起');
       assert.notStrictEqual(screen, 'outside', '离开微信后不应继续返回');
@@ -278,13 +316,18 @@ function simulate(options) {
       if (!options.neverLeave) screen = ['scan-return', 'discover-return', 'home', 'outside'][Math.min(backs - 1, 3)];
       return true;
     },
-    click() { throw Error('不应使用坐标后备'); }
+    click(x, y) {
+      assert(hidden && !touchable, '点击前悬浮窗未收起');
+      assert(screen === 'mcnList' && (options.noAvatar || options.avatarNotClickable), '不应使用坐标后备');
+      assert(y === 750 && (x === 162 || x === 170), '应点击第一条 MCN 账号头像的位置');
+      clicks.push([screen, '头像', now, 0]); screen = 'mcnPending'; mcnLoginAt = now; return true;
+    }
   };
   const vmContext = vm.createContext(context);
   try {
     script.runInContext(vmContext, {timeout: 5000});
   } catch (error) {
-    if (!((options.exitWhilePaused || options.exitDuringHidden || options.exitOnUnknown || options.failRestore) && error.message === '用户退出')) throw error;
+    if (!((options.exitWhilePaused || options.exitDuringHidden || options.exitOnUnknown || options.exitOnNoAccount || options.failRestore) && error.message === '用户退出')) throw error;
   }
   return {screen, clicks, statuses, toasts, uiEvents, triggered, resumed, now, afterResumeAt, launchAt, closeCount, hidden, touchable, hideCount, restoreCount, backs};
 }
@@ -377,13 +420,14 @@ assert(slowQuery.now - 1700000000000 < 30000, '查找超时未计入查询耗时
 
 for (const options of [
   {qrType: 'mcn'}, {qrType: 'mcn', action: 'scan'}, {qrType: 'mcn', action: 'mcn'},
-  {qrType: 'mcn', mcnDesc: true}, {qrType: 'mcn', pauseAtMcn: true},
+  {qrType: 'mcn', headerDesc: true}, {qrType: 'mcn', noHeader: true},
+  {qrType: 'mcn', noAvatar: true}, {qrType: 'mcn', avatarNotClickable: true}, {qrType: 'mcn', pauseAtMcn: true},
   {qrType: 'mcn', mcnHasReusedId: true}, {toMcnBeforeClick: true},
   {toMcnBeforeClick: true, mcnHasReusedId: true}
 ]) {
   const mcn = simulate(options);
   assert.strictEqual(mcn.screen, 'mcnDone');
-  assert.deepStrictEqual(mcn.clicks.map(x => x[1]), ['发现', '扫一扫', '服务商', '已完成']);
+  assert.deepStrictEqual(mcn.clicks.map(x => x[1]), ['发现', '扫一扫', '头像', '已完成']);
   assert.strictEqual(mcn.clicks[2][3], 0, '应选择屏幕上第一个机构');
   assert(mcn.clicks[3][2] - mcn.clicks[2][2] >= 4000, '应等待已完成页面出现');
   assert(mcn.statuses.includes('已点击“已完成”，请确认结果'));
@@ -398,7 +442,14 @@ for (const options of [{action: 'mcn'}, {qrType: 'mcn', toProviderBeforeClick: t
 
 const mcnTimeout = simulate({qrType: 'mcn', noMcnDone: true});
 assert(mcnTimeout.statuses.includes('未找到“已完成”，请检查'));
-assert.deepStrictEqual(mcnTimeout.clicks.map(x => x[1]), ['发现', '扫一扫', '服务商']);
+assert.deepStrictEqual(mcnTimeout.clicks.map(x => x[1]), ['发现', '扫一扫', '头像']);
+
+for (const options of [{}, {noHeader: true}]) {
+  const createOnly = simulate({...options, qrType: 'mcn', noAccount: true, exitOnNoAccount: true,
+    mcnHasReusedId: true, superAdminPresent: true});
+  assert(createOnly.statuses.includes('等待 MCN 账号…'));
+  assert.deepStrictEqual(createOnly.clicks.map(x => x[1]), ['发现', '扫一扫']);
+}
 
 const unknown = simulate({qrType: 'unknown', exitOnUnknown: true});
 assert.deepStrictEqual(unknown.clicks.map(x => x[1]), ['发现', '扫一扫']);

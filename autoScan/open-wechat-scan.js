@@ -215,29 +215,32 @@ var WeChat = (function () {
     return label('扫一扫');
   }
 
-  // 从上到下选择屏幕范围内第一个匹配控件。
-  function firstOnScreenLabel(value) {
-    var selectors = [text(value).packageName(app), desc(value).packageName(app)];
+  // 排除“创建新 MCN 账号”等入口，按屏幕位置查找第一条已有账号。
+  function firstMcnAccount() {
+    var nodes = className('android.widget.TextView').text('MCN账号').packageName(app).find();
     var first = null, firstTop = device.height, firstLeft = device.width;
-    for (var i = 0; i < selectors.length; i++) {
-      var nodes = selectors[i].find();
-      for (var j = 0; j < nodes.size(); j++) {
-        var node = nodes.get(j), rect = node.bounds();
-        if (rect.bottom <= rect.top || rect.right <= rect.left ||
-            rect.bottom <= 0 || rect.top >= device.height ||
-            rect.right <= 0 || rect.left >= device.width) continue;
-        if (rect.top < firstTop || (rect.top === firstTop && rect.left < firstLeft)) {
-          first = node;
-          firstTop = rect.top;
-          firstLeft = rect.left;
-        }
+    for (var i = 0; i < nodes.size(); i++) {
+      var node = nodes.get(i), rect = node.bounds();
+      if (rect.bottom <= rect.top || rect.right <= rect.left ||
+          rect.bottom <= 0 || rect.top >= device.height ||
+          rect.right <= 0 || rect.left >= device.width ||
+          rect.bottom - rect.top > device.height * 0.22 || isOtherAccountEntry(node)) continue;
+      if (rect.top < firstTop || (rect.top === firstTop && rect.left < firstLeft)) {
+        first = node;
+        firstTop = rect.top;
+        firstLeft = rect.left;
       }
     }
     return first;
   }
 
   function expired() { return hasText('二维码已失效'); }
-  function mcnLogin() { return expired() ? null : firstOnScreenLabel('服务商'); }
+  function mcnPage() {
+    return !expired() && (hasText('轻触头像登录机构管理平台') ||
+      (hasText('轻触头像') && hasText('登录机构管理平台')) ||
+      (hasText('创建新MCN账号') && hasText('取消登录')) || !!firstMcnAccount());
+  }
+  function mcnLogin() { return mcnPage() ? firstMcnAccount() : null; }
   function mcnDone() { return expired() ? null : label('已完成'); }
   function mcnDoneOrExpired() { return expired() || mcnDone(); }
 
@@ -254,6 +257,60 @@ var WeChat = (function () {
   function containsLabel(node, value) {
     var own = String(node.text() || '') + ' ' + String(node.desc() || '');
     return own.indexOf(value) >= 0 || !node.findByText(value).empty();
+  }
+
+  function isOtherAccountEntry(node) {
+    var current = node;
+    for (var i = 0; current && i < 4; i++) {
+      var bounds = current.bounds();
+      if (bounds.bottom - bounds.top > device.height * 0.18) break;
+      if (containsLabel(current, '创建') || containsLabel(current, '新建') ||
+          containsLabel(current, '添加') || containsLabel(current, '短剧账号')) return true;
+      current = current.parent();
+    }
+    return false;
+  }
+
+  // 优先点击同一行可访问的头像；头像不可访问时按截图中账号类型的位置计算。
+  function clickMcnAccount(node) {
+    var marker = node.bounds(), markerY = marker.centerY();
+    var types = ['android.widget.ImageView', 'android.widget.Image'];
+    var avatar = null, bestDistance = device.height;
+    var row = node.parent();
+    for (var depth = 0; row && depth < 5; depth++, row = row.parent()) {
+      var rowBounds = row.bounds();
+      if (rowBounds.bottom - rowBounds.top > device.height * 0.18) break;
+      if (rowBounds.right - rowBounds.left < device.width * 0.4) continue;
+      for (var i = 0; i < types.length; i++) {
+        var images = row.find(className(types[i]).packageName(app));
+        for (var j = 0; j < images.size(); j++) {
+          var image = images.get(j), rect = image.bounds();
+          var width = rect.right - rect.left, height = rect.bottom - rect.top;
+          var distance = Math.abs(rect.centerY() - markerY);
+          if (width <= 0 || height <= 0 || rect.centerX() <= 0 ||
+              rect.centerY() <= 0 || rect.centerY() >= device.height || width > device.width * 0.35 ||
+              height > device.height * 0.15 || rect.centerX() >= device.width * 0.45 ||
+              rect.centerX() >= marker.centerX() || distance > device.height * 0.06) continue;
+          if (distance < bestDistance) { avatar = image; bestDistance = distance; }
+        }
+      }
+      if (avatar) break;
+    }
+    if (Control.isPaused() || Control.isStopped()) return 'paused';
+    if (avatar) {
+      var clickable = avatar.clickable();
+      if (Control.isPaused() || Control.isStopped()) return 'paused';
+      if (clickable && avatar.click()) return 'clicked';
+      var avatarBounds = avatar.bounds();
+      if (Control.isPaused() || Control.isStopped()) return 'paused';
+      return click(avatarBounds.centerX(), avatarBounds.centerY()) ? 'clicked' : 'failed';
+    }
+    var markerWidth = marker.right - marker.left, markerHeight = marker.bottom - marker.top;
+    if (markerY < device.height * 0.15 || markerY > device.height * 0.65 ||
+        (marker.centerX() < device.width * 0.55 &&
+          !(markerWidth >= device.width * 0.45 && markerHeight <= device.height * 0.22))) return 'failed';
+    if (Control.isPaused() || Control.isStopped()) return 'paused';
+    return click(Math.floor(device.width * 0.15), markerY) ? 'clicked' : 'failed';
   }
 
   function isAccountRow(node) {
@@ -333,9 +390,9 @@ var WeChat = (function () {
     return label('允许');
   }
 
-  // 微信内部 ID 可能复用，机构页出现“服务商”时优先处理机构登录。
+  // 微信内部 ID 可能复用；机构登录页不能按“允许”的 ID 误点。
   function providerAllow() {
-    return expired() || mcnLogin() ? null : allow();
+    return expired() || mcnPage() ? null : allow();
   }
 
   // 只使用处于活跃或焦点状态的应用窗口，避免悬浮窗或后台微信干扰。
@@ -404,7 +461,8 @@ var WeChat = (function () {
     accountBelowCurrent: accountBelowCurrent, clickAccountRow: clickAccountRow,
     homeReady: homeReady, scan: scan, allow: allow, providerAllow: providerAllow,
     expired: expired, foregroundPackage: foregroundPackage,
-    mcnLogin: mcnLogin, mcnDone: mcnDone, mcnDoneOrExpired: mcnDoneOrExpired,
+    mcnPage: mcnPage, mcnLogin: mcnLogin, clickMcnAccount: clickMcnAccount,
+    mcnDone: mcnDone, mcnDoneOrExpired: mcnDoneOrExpired,
     accessible: accessible, clickNode: clickNode };
 })();
 
@@ -576,15 +634,24 @@ function scanAuthorization() {
     }
     if (mcnReady === 'paused') continue;
     if (mcnReady === 'found') {
-      Panel.setStatus('正在点击服务商…');
+      Panel.setStatus('正在点击第一个 MCN 账号…');
       waitBetweenSteps();
-      var login = Search.probe(WeChat.mcnLogin, true);
+      var login = Search.probe(WeChat.mcnLogin, true, WeChat.clickMcnAccount);
       if (login === 'paused' || login === 'missing') {
         Panel.setStatus('等待扫码授权…');
         continue;
       }
-      if (login !== 'clicked') return { ok: false, message: '点击“服务商”失败' };
+      if (login !== 'clicked') return { ok: false, message: '点击 MCN 账号失败' };
       return finishMcnAuthorization();
+    }
+
+    var mcnPage = Search.probe(WeChat.mcnPage, false);
+    if (mcnPage === 'error' || mcnPage === 'failed') return { ok: false, message: '读取扫码页面失败' };
+    if (mcnPage === 'paused') continue;
+    if (mcnPage === 'found') {
+      Panel.setStatus('等待 MCN 账号…');
+      Control.wait(Config.pollInterval);
+      continue;
     }
 
     var allowReady = Search.probe(WeChat.providerAllow, false);
