@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "mode": "workflow",
+  "template_type": "workflow",
+  "style": 1,
+  "quality_profile": "standard",
+  "width": 960,
+  "height": 1840,
+  "title": "autoScan 执行流程 (dist/main.js)",
+  "subtitle": "Hamibot 打包单文件：wechat 模块 + scan-api 模块 + entry 编排",
+  "containers": [
+    { "id": "c-init", "x": 60, "y": 110, "width": 840, "height": 280, "label": "① 启动初始化 · load('entry').main()", "fill": "#f8fafc", "stroke": "#e2e8f0" },
+    { "id": "c-loop", "x": 60, "y": 420, "width": 840, "height": 760, "label": "② 依次扫前 3 类二维码 · PLAN[0..2] 循环", "fill": "#f8fafc", "stroke": "#e2e8f0" },
+    { "id": "c-switch", "x": 60, "y": 1210, "width": 840, "height": 290, "label": "③ 切换微信账号 → 扫第 4 类 MCN_MINGYUAN_PUBLISH_VIDEO", "fill": "#f8fafc", "stroke": "#e2e8f0" },
+    { "id": "c-end", "x": 60, "y": 1530, "width": 840, "height": 270, "label": "④ 收尾与异常", "fill": "#f8fafc", "stroke": "#e2e8f0" }
+  ],
+  "nodes": [
+    { "id": "entry", "kind": "rect", "x": 330, "y": 146, "width": 300, "height": 56, "type_label": "ENTRY", "label": "entry.main()", "sublabel": "IIFE 模块加载器 load('entry')", "fill": "#eff6ff", "stroke": "#2563eb", "stroke_width": 1.6, "flat": true },
+    { "id": "init", "kind": "rect", "x": 330, "y": 218, "width": 300, "height": 56, "type_label": "INIT", "label": "wechat.init()", "sublabel": "悬浮窗 Panel + auto.waitFor() 无障碍", "fill": "#ffffff", "stroke": "#2563eb", "flat": true },
+    { "id": "api", "kind": "rect", "x": 330, "y": 290, "width": 300, "height": 56, "type_label": "API", "label": "scanApi.create()", "sublabel": "baseUrl 取 hamibot.env.apiBaseUrl", "fill": "#faf5ff", "stroke": "#9333ea", "flat": true },
+
+    { "id": "plan", "kind": "rect", "x": 310, "y": 448, "width": 340, "height": 62, "type_label": "LOOP i = 0..2", "label": "PLAN[i] 当前任务", "sublabel": "MCN明源采集 → 伙伴明源采集 → 橙果采集", "fill": "#eff6ff", "stroke": "#2563eb", "flat": true },
+    { "id": "start", "kind": "rect", "x": 330, "y": 536, "width": 300, "height": 62, "type_label": "HTTP POST", "label": "api.start(type)", "sublabel": "/api/agent/scan/start {notify:true}", "fill": "#faf5ff", "stroke": "#9333ea", "flat": true },
+    { "id": "scan", "kind": "rect", "x": 330, "y": 622, "width": 300, "height": 68, "type_label": "UI 自动化", "label": "wechat.scanAuthorization()", "sublabel": "微信→扫一扫→自动点允许/完成", "fill": "#f0fdf4", "stroke": "#16a34a", "flat": true },
+    { "id": "poll", "kind": "rect", "x": 330, "y": 714, "width": 300, "height": 62, "type_label": "HTTP GET 长轮询", "label": "poll() getStatus(sessionId)", "sublabel": "/api/agent/scan/:id  ≤60s 每 2s", "fill": "#faf5ff", "stroke": "#9333ea", "flat": true },
+    { "id": "decide", "kind": "rect", "x": 310, "y": 800, "width": 340, "height": 86, "type_label": "判断 status", "label": "授权状态？", "sublabel": "CONFIRMED / EXPIRED / MISMATCH / 其他", "fill": "#fef2f2", "stroke": "#dc2626", "stroke_width": 1.6, "flat": true },
+    { "id": "retry", "kind": "rect", "x": 690, "y": 540, "width": 180, "height": 70, "type_label": "重试", "label": "EXPIRED 重发码", "sublabel": "attempts ≤ retryLimit(1)", "fill": "#fff7ed", "stroke": "#ea580c", "flat": true },
+    { "id": "halt", "kind": "rect", "x": 90, "y": 808, "width": 180, "height": 70, "type_label": "中止", "label": "halted = true", "sublabel": "ACCOUNT_MISMATCH 终止", "fill": "#fef2f2", "stroke": "#dc2626", "flat": true },
+    { "id": "next", "kind": "rect", "x": 330, "y": 944, "width": 300, "height": 56, "type_label": "NEXT", "label": "记录 result → i++", "sublabel": "回到循环头部下一项", "fill": "#eff6ff", "stroke": "#2563eb", "flat": true },
+
+    { "id": "switch", "kind": "rect", "x": 310, "y": 1244, "width": 340, "height": 62, "type_label": "账号切换", "label": "switchWeChatAccount()", "sublabel": "设置→切换当前使用账号→回首页", "fill": "#fff7ed", "stroke": "#ea580c", "flat": true },
+    { "id": "one4", "kind": "rect", "x": 290, "y": 1340, "width": 380, "height": 86, "type_label": "第 4 类", "label": "scanOne(MCN_MINGYUAN_PUBLISH_VIDEO)", "sublabel": "同样流程：发码 → 扫码 → 轮询 → 判定", "fill": "#f0fdf4", "stroke": "#16a34a", "flat": true },
+
+    { "id": "finish", "kind": "rect", "x": 330, "y": 1570, "width": 300, "height": 56, "type_label": "FINISH", "label": "wechat.finish(摘要)", "sublabel": "已确认 X/4 或 流程已停止", "fill": "#f0fdf4", "stroke": "#16a34a", "flat": true },
+    { "id": "error", "kind": "rect", "x": 110, "y": 1680, "width": 240, "height": 64, "type_label": "CATCH", "label": "流程异常", "sublabel": "finish(流程失败) / toast", "fill": "#fef2f2", "stroke": "#dc2626", "flat": true }
+  ],
+  "arrows": [
+    { "id": "a1", "source": "entry", "target": "init", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a2", "source": "init", "target": "api", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a3", "source": "api", "target": "plan", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a4", "source": "plan", "target": "start", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a5", "source": "start", "target": "scan", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a6", "source": "scan", "target": "poll", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a7", "source": "poll", "target": "decide", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a8", "source": "decide", "target": "next", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a9", "source": "decide", "target": "retry", "source_port": "right", "target_port": "bottom", "flow": "feedback" },
+    { "id": "a10", "source": "retry", "target": "start", "source_port": "left", "target_port": "right", "flow": "feedback" },
+    { "id": "a11", "source": "decide", "target": "halt", "source_port": "left", "target_port": "right", "flow": "feedback" },
+    { "id": "a12", "source": "next", "target": "plan", "source_port": "left", "target_port": "left", "flow": "feedback" },
+    { "id": "a13", "source": "next", "target": "switch", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a14", "source": "switch", "target": "one4", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a15", "source": "one4", "target": "finish", "source_port": "bottom", "target_port": "top", "flow": "control" },
+    { "id": "a16", "source": "error", "target": "finish", "source_port": "right", "target_port": "left", "flow": "error" }
+  ],
+  "legend_orientation": "horizontal",
+  "legend": [
+    { "flow": "control", "label": "主流程" },
+    { "flow": "feedback", "label": "重试 / 分支 / 循环" },
+    { "flow": "error", "label": "异常" }
+  ],
+  "footer": "Style 1 · Flat Icon · autoScan：前 3 类扫码 → 切账号 → 第 4 类发布",
+  "footer_x": 48,
+  "footer_y": 1810
+}
