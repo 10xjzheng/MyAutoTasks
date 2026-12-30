@@ -19,7 +19,7 @@
     { "id": "init", "kind": "rect", "x": 330, "y": 218, "width": 300, "height": 56, "type_label": "INIT", "label": "wechat.init()", "sublabel": "悬浮窗 Panel + auto.waitFor() 无障碍", "fill": "#ffffff", "stroke": "#2563eb", "flat": true },
     { "id": "api", "kind": "rect", "x": 330, "y": 290, "width": 300, "height": 56, "type_label": "API", "label": "scanApi.create()", "sublabel": "baseUrl 取 hamibot.env.apiBaseUrl", "fill": "#faf5ff", "stroke": "#9333ea", "flat": true },
 
-    { "id": "plan", "kind": "rect", "x": 310, "y": 448, "width": 340, "height": 62, "type_label": "LOOP i = 0..2", "label": "PLAN[i] 当前任务", "sublabel": "MCN明源采集 → 伙伴明源采集 → 橙果采集", "fill": "#eff6ff", "stroke": "#2563eb", "flat": true },
+    { "id": "plan", "kind": "rect", "x": 310, "y": 448, "width": 340, "height": 62, "type_label": "LOOP i = 0..2", "label": "PLAN[i] 当前任务", "sublabel": "依次处理 PLAN 前 3 项任务", "fill": "#eff6ff", "stroke": "#2563eb", "flat": true },
     { "id": "start", "kind": "rect", "x": 330, "y": 536, "width": 300, "height": 62, "type_label": "HTTP POST", "label": "api.start(type)", "sublabel": "/api/agent/scan/start {notify:true}", "fill": "#faf5ff", "stroke": "#9333ea", "flat": true },
     { "id": "scan", "kind": "rect", "x": 330, "y": 622, "width": 300, "height": 68, "type_label": "UI 自动化", "label": "wechat.scanAuthorization()", "sublabel": "微信→扫一扫→自动点允许/完成", "fill": "#f0fdf4", "stroke": "#16a34a", "flat": true },
     { "id": "poll", "kind": "rect", "x": 330, "y": 714, "width": 300, "height": 62, "type_label": "HTTP GET 长轮询", "label": "poll() getStatus(sessionId)", "sublabel": "/api/agent/scan/:id  ≤60s 每 2s", "fill": "#faf5ff", "stroke": "#9333ea", "flat": true },

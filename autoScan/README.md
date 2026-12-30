@@ -9,10 +9,10 @@
 
    | 序号 | 类型 | 说明 |
    | --- | --- | --- |
-   | 1 | `MCN_MINGYUAN_DATA_COLLECT` | 明源机构采集 |
-   | 2 | `PARTNER_MINGYUAN_DATA_COLLECT` | 明源服务商采集 |
-   | 3 | `PARTNER_CHENGGUO_DATA_COLLECT` | 橙果服务商采集 |
-   | 4 | `MCN_MINGYUAN_PUBLISH_VIDEO` | 明源机构发布（切号后执行） |
+   | 1 | `MCN_MINGYUAN_DATA_COLLECT` | MCN 机构采集 |
+   | 2 | `PARTNER_MINGYUAN_DATA_COLLECT` | 服务商采集一 |
+   | 3 | `PARTNER_CHENGGUO_DATA_COLLECT` | 服务商采集二 |
+   | 4 | `MCN_MINGYUAN_PUBLISH_VIDEO` | MCN 机构发布（切号后执行） |
 
 3. 每项任务：`POST /api/agent/scan/start` 发码 → 微信内扫码并识别页面（服务商平台点“允许”，MCN 机构点第一条 MCN 账号头像后左滑返回）→ 长轮询 `GET /api/agent/scan/:sessionId` 直到终态。
 4. 第 3 项与第 4 项之间调用 `switchWeChatAccount()`：设置页左滑找到“切换账号”，选择“当前使用”下方的账号并等待回到首页。

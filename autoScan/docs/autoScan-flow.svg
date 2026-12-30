@@ -104,7 +104,7 @@
   <rect x="310.0" y="448.0" width="340.0" height="62.0" rx="10.0" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
   <text x="480.0" y="466.0" text-anchor="middle" class="node-type">LOOP i = 0..2</text>
   <text data-text-role="title" data-full-text="PLAN[i] 当前任务" data-text-max-width="316.0" x="480.0" y="485.0" text-anchor="middle" class="node-title" font-size="18">PLAN[i] 当前任务</text>
-  <text data-text-role="subtitle" data-full-text="MCN明源采集 → 伙伴明源采集 → 橙果采集" data-text-max-width="316.0" x="480.0" y="507.0" text-anchor="middle" class="node-sub" font-size="12">MCN明源采集 → 伙伴明源采集 → 橙果采集</text>
+  <text data-text-role="subtitle" data-full-text="依次处理 PLAN 前 3 项任务" data-text-max-width="316.0" x="480.0" y="507.0" text-anchor="middle" class="node-sub" font-size="12">依次处理 PLAN 前 3 项任务</text>
   </g>
   <g id="node-start" data-graph-role="node" data-node-id="start" data-semantic-role="rect" data-motion-role="" data-motion-stage="" data-motion-order="" data-parent="" data-deployment-id="" data-topic-id="" data-span-id="" data-station-order="" data-status="" data-start-ms="" data-duration-ms="" data-parent-span="" data-graph-bounds="330,536,630,598">
   <rect x="330.0" y="536.0" width="300.0" height="62.0" rx="10.0" fill="#faf5ff" stroke="#9333ea" stroke-width="1.8"/>

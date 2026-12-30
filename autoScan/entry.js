@@ -1,9 +1,9 @@
 // 按账号顺序编排四次扫码；只有接口 CONFIRMED 才视为授权成功。
 var PLAN = [
-  { type: 'MCN_MINGYUAN_DATA_COLLECT', label: '明源机构采集' },
-  { type: 'PARTNER_MINGYUAN_DATA_COLLECT', label: '明源服务商采集' },
-  { type: 'PARTNER_CHENGGUO_DATA_COLLECT', label: '橙果服务商采集' },
-  { type: 'MCN_MINGYUAN_PUBLISH_VIDEO', label: '明源机构发布' }
+  { type: 'MCN_MINGYUAN_DATA_COLLECT', label: 'MCN机构采集' },
+  { type: 'PARTNER_MINGYUAN_DATA_COLLECT', label: '服务商采集一' },
+  { type: 'PARTNER_CHENGGUO_DATA_COLLECT', label: '服务商采集二' },
+  { type: 'MCN_MINGYUAN_PUBLISH_VIDEO', label: 'MCN机构发布' }
 ];
 
 function positive(value, fallback) {
