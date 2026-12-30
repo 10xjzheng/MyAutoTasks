@@ -213,8 +213,27 @@ assert.notStrictEqual(resultFor(failedScan, TYPES[0]).status, 'CONFIRMED');
 assert(!failedScan.events.some(e => e.kind === 'poll' && e.type === TYPES[0]));
 assert.strictEqual(resultFor(failedScan, TYPES[1]).status, 'CONFIRMED');
 
-// 普通错误继续下一项；账号不匹配则停止，不能再切号或发码。
-for (const status of ['FAILED', 'SUPERSEDED', 'NEED_SELECT_ENTERPRISE']) {
+// FAILED 与 EXPIRED 一样：停顿后重新发码重试一次。
+const failedRetried = simulate({ types: { [TYPES[0]]: [
+  { statuses: ['FAILED'] }, { statuses: ['CONFIRMED'] }
+] } });
+assert.strictEqual(resultFor(failedRetried, TYPES[0]).status, 'CONFIRMED');
+assert.strictEqual(resultFor(failedRetried, TYPES[0]).attempts, 2);
+assert.strictEqual(resultFor(failedRetried, TYPES[0]).sessionId, 'session-0-2');
+const failedFirst = failedRetried.events.find(e => e.kind === 'poll' && e.sessionId === 'session-0-1');
+const failedRetryStart = failedRetried.events.find(e => e.kind === 'start' && e.type === TYPES[0] && e.attempt === 2);
+assert(failedRetryStart.time - failedFirst.time >= 8000 && failedRetryStart.time - failedFirst.time <= 20000,
+  'FAILED 重试前应等待随机延迟');
+const repeatedlyFailed = simulate({ types: { [TYPES[0]]: [
+  { statuses: ['FAILED'] }, { statuses: ['FAILED'] }
+] } });
+assert.strictEqual(repeatedlyFailed.attempts[TYPES[0]], 2, 'FAILED 最多重试一次');
+assert.strictEqual(resultFor(repeatedlyFailed, TYPES[0]).status, 'FAILED');
+assert.strictEqual(resultFor(repeatedlyFailed, TYPES[0]).attempts, 2);
+assert.strictEqual(resultFor(repeatedlyFailed, TYPES[1]).status, 'CONFIRMED');
+
+// 其他普通错误继续下一项，不重试；账号不匹配则停止，不能再切号或发码。
+for (const status of ['SUPERSEDED', 'NEED_SELECT_ENTERPRISE']) {
   const failed = simulate({ types: { [TYPES[0]]: [{ statuses: [status] }] } });
   assert.notStrictEqual(resultFor(failed, TYPES[0]).status, 'CONFIRMED');
   assert.strictEqual(failed.sessions['session-0-1'].polls, 1, '终止状态不能继续猜测或重复查询');

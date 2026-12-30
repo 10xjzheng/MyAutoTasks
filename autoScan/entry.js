@@ -99,7 +99,7 @@ function runPlan(deps, options) {
     while (attempts <= retryLimit) {
       wechat.checkpoint();
       attempts++;
-      progress(index, attempts > 1 ? '失效后重新发码' : '请求发送二维码');
+      progress(index, attempts > 1 ? '重试，重新发码' : '请求发送二维码');
       var started = api.start(task.type, startTimeout);
       wechat.checkpoint();
       if (!started || !started.ok) {
@@ -133,7 +133,8 @@ function runPlan(deps, options) {
       }
       progress(index, '扫码完成，查询授权状态');
       var state = poll(task, index, sessionId);
-      if (state.status === 'EXPIRED' && attempts <= retryLimit) {
+      // 二维码失效或授权失败都停顿后重新发码重试，最多重试 retryLimit 次。
+      if ((state.status === 'EXPIRED' || state.status === 'FAILED') && attempts <= retryLimit) {
         retryDelay();
         continue;
       }
