@@ -14,13 +14,14 @@
    | 3 | `PARTNER_CHENGGUO_DATA_COLLECT` | 服务商采集二 |
    | 4 | `MCN_MINGYUAN_PUBLISH_VIDEO` | MCN 机构发布（切号后执行） |
 
-3. 每项任务：`POST /api/agent/scan/start` 发码 → 微信内扫码并识别页面（服务商平台点“允许”，MCN 机构点第一条 MCN 账号头像后左滑返回）→ 长轮询 `GET /api/agent/scan/:sessionId` 直到终态。
+3. 每项任务：`POST /api/agent/scan/start` 发码 → 微信内扫码并识别页面（服务商平台点“允许”，MCN 机构点第一条 MCN 账号头像后左滑返回）→ 长轮询 `GET /api/agent/scan/:sessionId` 直到终态。轮询返回 `NEED_SELECT_ENTERPRISE`（点“允许”后出现“请选择本次授权的企业”页）时，按当前任务 `PLAN.enterprise` 在列表中点选对应企业（明源 / 橙果）后继续轮询确认。
 4. 第 3 项与第 4 项之间调用 `switchWeChatAccount()`：设置页左滑找到“切换账号”，选择“当前使用”下方的账号并等待回到首页。
 5. 结束：`wechat.finish()` 在悬浮窗与 toast 中展示已确认数量或停止原因。
 
 关键状态处理：
 
 - `CONFIRMED` / 授权成功；`EXPIRED`（二维码失效）时随机停顿后重新发码，最多重试 1 次；`ACCOUNT_MISMATCH`、`RISK_PAGE`（微信出现“环境异常/操作频繁”等风控提示）直接停止整条流程。
+- `NEED_SELECT_ENTERPRISE`：在“请选择本次授权的企业”页等待匹配当前任务的企业选项（最多 15 秒，期间同样探测风控关键词），点击后重新给一轮查询时限继续轮询到 `CONFIRMED`；找不到选项或点击失败时本项记为需要选择企业并继续下一项，出现风控提示则按 `RISK_PAGE` 停止整条流程。
 - 第 1 项任务后首次冷却 20–60 秒，其余任务间冷却 30–90 秒；二维码失效重发前停顿 8–20 秒，避免机械节奏。
 
 ## 文件职责
