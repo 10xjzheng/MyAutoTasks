@@ -19,8 +19,8 @@ function runPlan(deps, options) {
   var requestTimeout = positive(options.requestTimeoutMs, 45000);
   var startTimeout = positive(options.startTimeoutMs, 45000);
   var retryLimit = options.expiredRetries === 0 ? 0 : positive(options.expiredRetries, 1);
-  var cooldownMin = options.cooldownMinMs === undefined ? 20000 : Math.max(0, Math.floor(Number(options.cooldownMinMs) || 0));
-  var cooldownMax = options.cooldownMaxMs === undefined ? 60000 : Math.max(cooldownMin, Math.floor(Number(options.cooldownMaxMs) || 0));
+  var cooldownMin = options.cooldownMinMs === undefined ? 30000 : Math.max(0, Math.floor(Number(options.cooldownMinMs) || 0));
+  var cooldownMax = options.cooldownMaxMs === undefined ? 90000 : Math.max(cooldownMin, Math.floor(Number(options.cooldownMaxMs) || 0));
   var results = [], halted = false, haltMessage = '';
 
   // 两项扫码之间的随机冷却：拉长连续登录写操作的间隔，避免背靠背高频操作。
@@ -32,7 +32,7 @@ function runPlan(deps, options) {
 
   // 二维码失效后重新发码前先停顿，避免立即重试的机械节奏。
   function retryDelay() {
-    wechat.wait(5000 + Math.floor(Math.random() * 8000));
+    wechat.wait(8000 + Math.floor(Math.random() * 12000));
   }
 
   function progress(index, message) {

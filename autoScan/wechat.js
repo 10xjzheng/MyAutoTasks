@@ -5,25 +5,35 @@ function randInt(min, max) {
   return low + Math.floor(Math.random() * (high - low + 1));
 }
 
+// 标准正态随机数（Box-Muller 变换），供对数正态等待与落点偏移使用。
+function gaussRandom() {
+  var u = Math.max(Math.random(), 1e-6), v = Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+
+// 对数正态采样并按 [min, max] 钳制：多数落在中位数附近，偶尔拉出长尾，更接近人工节奏。
+function logNormal(median, sigma, min, max) {
+  var value = median * Math.exp(sigma * gaussRandom());
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
 var Config = {
   wechatPackage: 'com.tencent.mm',
   allowButtonId: 'ioo',
   pageTimeout: 10000,
   mcnPageTimeout: 60000,
-  pollInterval: 450,     // 轮询基础间隔，配合 pollJitter 打散固定节奏
-  pollJitter: 400,
-  homePollInterval: 800, // 切号后等待首页的轮询间隔
-  homePollJitter: 500,
+  homePollInterval: 1000, // 切号后等待首页的轮询间隔
+  homePollJitter: 800,
   switchTimeout: 120000,
   maxSettingsSwipes: 6,
   maxBackSteps: 12,
   maxForegroundRetries: 5
 };
 
-// 轮询抖动：基础间隔 + 随机偏移；ticks 越大退避越久（上限约 2.2s），避免高频固定轮询。
+// 轮询间隔：对数正态（中位数约 0.95s，钳制 0.6–1.8s）；ticks 越大退避越久（上限约 3.4s），避免高频固定轮询。
 function pollDelay(ticks) {
-  var delay = Config.pollInterval + randInt(0, Config.pollJitter);
-  if (ticks > 0) delay += Math.min(ticks * 120, 1200) + randInt(0, 150);
+  var delay = logNormal(950, 0.28, 600, 1800);
+  if (ticks > 0) delay += Math.min(ticks * 200, 1800) + randInt(0, 200);
   return delay;
 }
 // 控制执行状态；暂停立即生效，超时只计算未暂停的时间。
@@ -92,9 +102,10 @@ var Control = (function () {
 
 // 触摸事件人类化：随机落点、随机按压时长、随机停顿，滑动走贝塞尔弧线。
 var Touch = (function () {
-  var TAP_JITTER = 5;      // 落点最大偏移 ±5px
+  var TAP_JITTER = 6;      // 落点偏移最大半径 6px
   var EDGE_INSET = 10;     // 距控件边缘的最小内缩
   var SWIPE_JITTER = 6;    // 滑动起止点最大偏移 ±6px
+  var anchors = {};        // 控件锚点缓存：同一控件多次点击都围绕固定锚点微调
 
   function randInt(min, max) {
     var low = Math.floor(min), high = Math.floor(max);
@@ -109,23 +120,47 @@ var Touch = (function () {
   function screenX(x) { return clamp(Math.round(x), 1, device.width - 2); }
   function screenY(y) { return clamp(Math.round(y), 1, device.height - 2); }
 
-  // 在控件矩形内随机选落点：向内收缩后随机取点，再叠加 ±5px 偏移并保持在矩形内。
+  // 锚点：控件中心附近的小随机偏移（±15% 尺寸，最多 ±20px），按控件矩形缓存。
+  function anchorFor(bounds) {
+    var width = bounds.right - bounds.left;
+    var height = bounds.bottom - bounds.top;
+    var key = [bounds.left, bounds.top, bounds.right, bounds.bottom].join(',');
+    var anchor = anchors[key];
+    if (!anchor) {
+      if (Object.keys(anchors).length > 64) anchors = {};
+      var insetX = Math.min(EDGE_INSET, Math.floor(width * 0.25));
+      var insetY = Math.min(EDGE_INSET, Math.floor(height * 0.25));
+      var spanX = Math.min(20, Math.floor(width * 0.15));
+      var spanY = Math.min(20, Math.floor(height * 0.15));
+      anchor = {
+        x: clamp(bounds.centerX() + randInt(-spanX, spanX), bounds.left + insetX, bounds.right - insetX),
+        y: clamp(bounds.centerY() + randInt(-spanY, spanY), bounds.top + insetY, bounds.bottom - insetY)
+      };
+      anchors[key] = anchor;
+    }
+    return anchor;
+  }
+
+  // 落点集中在锚点附近（二维高斯，半径钳制 ≤6px），并保持在控件矩形内，不再均匀撒满整个控件。
   function pointIn(bounds) {
     var width = bounds.right - bounds.left;
     var height = bounds.bottom - bounds.top;
     if (!(width > 0) || !(height > 0)) return null;
-    var insetX = Math.min(EDGE_INSET, Math.floor(width * 0.25));
-    var insetY = Math.min(EDGE_INSET, Math.floor(height * 0.25));
-    var x = randInt(bounds.left + insetX, bounds.right - insetX) + randInt(-TAP_JITTER, TAP_JITTER);
-    var y = randInt(bounds.top + insetY, bounds.bottom - insetY) + randInt(-TAP_JITTER, TAP_JITTER);
-    return { x: clamp(x, bounds.left, bounds.right - 1), y: clamp(y, bounds.top, bounds.bottom - 1) };
+    var anchor = anchorFor(bounds);
+    var dx = gaussRandom() * 2.5, dy = gaussRandom() * 2.5;
+    var radius = Math.sqrt(dx * dx + dy * dy);
+    if (radius > TAP_JITTER) { dx = dx * TAP_JITTER / radius; dy = dy * TAP_JITTER / radius; }
+    return {
+      x: clamp(Math.round(anchor.x + dx), bounds.left, bounds.right - 1),
+      y: clamp(Math.round(anchor.y + dy), bounds.top, bounds.bottom - 1)
+    };
   }
 
   // 停顿片刻后以随机按压时长轻触，避免每次都瞬间精准命中控件中心。
   function tapAt(x, y) {
-    Control.wait(randInt(80, 260));
+    Control.wait(randInt(150, 450));
     if (Control.isPaused() || Control.isStopped()) return false;
-    return press(screenX(x), screenY(y), randInt(65, 145));
+    return press(screenX(x), screenY(y), randInt(60, 180));
   }
 
   function tap(x, y) {
@@ -138,7 +173,8 @@ var Touch = (function () {
     return tapAt(point.x, point.y);
   }
 
-  // 起止点与时长随机抖动，沿二次贝塞尔曲线先快后慢滑动。
+  // 起止点、时长和弧线随机抖动；沿二次贝塞尔曲线滑动，速度先加速后减速（钟形速度曲线），
+  // 比匀速或纯减速更接近真实手指滑动。
   function swipe(x1, y1, x2, y2, duration) {
     var sx = screenX(x1 + randInt(-SWIPE_JITTER, SWIPE_JITTER));
     var sy = screenY(y1 + randInt(-SWIPE_JITTER, SWIPE_JITTER));
@@ -149,23 +185,45 @@ var Touch = (function () {
     var bend = (Math.random() < 0.5 ? -1 : 1) * length * (0.02 + Math.random() * 0.04);
     var cx = (sx + ex) / 2 - dy / length * bend;
     var cy = (sy + ey) / 2 + dx / length * bend;
-    var total = Math.round(duration * (0.85 + Math.random() * 0.3));
+    var total = Math.round(duration * (0.85 + Math.random() * 0.35));
     var points = [];
     for (var i = 0; i <= 8; i++) {
       var u = i / 8;
-      var t = 1 - Math.pow(1 - u, 1.8);
+      var t = u * u * (3 - 2 * u);   // smoothstep 缓入缓出
       var x = (1 - t) * (1 - t) * sx + 2 * (1 - t) * t * cx + t * t * ex;
       var y = (1 - t) * (1 - t) * sy + 2 * (1 - t) * t * cy + t * t * ey;
       points.push([screenX(x), screenY(y)]);
     }
-    Control.wait(randInt(120, 320));
+    Control.wait(randInt(200, 500));
     if (Control.isPaused() || Control.isStopped()) return false;
     var args = [total];
     for (var j = 0; j < points.length; j++) args.push(points[j]);
     return gesture.apply(null, args);
   }
 
-  return { tap: tap, tapBounds: tapBounds, swipe: swipe };
+  // 左滑返回：从屏幕左边缘向右滑一小段，模拟系统返回手势（替代点击“完成”）。
+  function edgeBack() {
+    var startX = randInt(1, 5);
+    var startY = randInt(Math.floor(device.height * 0.45), Math.floor(device.height * 0.65));
+    var endX = Math.floor(device.width * (0.35 + Math.random() * 0.15));
+    var endY = startY + randInt(-40, 40);
+    var bias = randInt(-12, 12);
+    var duration = randInt(220, 420);
+    var points = [];
+    for (var i = 0; i <= 6; i++) {
+      var u = i / 6;
+      var x = startX + (endX - startX) * u;
+      var y = startY + (endY - startY) * u + Math.sin(u * Math.PI) * bias;
+      points.push([screenX(x), screenY(y)]);
+    }
+    Control.wait(randInt(150, 450));
+    if (Control.isPaused() || Control.isStopped()) return false;
+    var args = [duration];
+    for (var j = 0; j < points.length; j++) args.push(points[j]);
+    return gesture.apply(null, args);
+  }
+
+  return { tap: tap, tapBounds: tapBounds, swipe: swipe, edgeBack: edgeBack };
 })();
 
 // 只显示当前步骤；控制按钮始终由界面线程响应。
@@ -249,10 +307,10 @@ var Panel = (function () {
         target.setSize(0, 0);
       });
       // 给窗口布局变更留出生效时间（随机化）；暂停时不在隐藏状态中等待。
-      sleep(randInt(120, 220));
+      sleep(randInt(150, 320));
       if (Control.isPaused() || Control.isStopped()) return 'paused';
       var result = action();
-      sleep(randInt(80, 160));
+      sleep(randInt(100, 240));
       return result;
     } finally {
       try {
@@ -696,8 +754,8 @@ var Search = (function () {
     lastError = '';
     var result = run(query, click, clicker);
     if (result === 'query-error') {
-      // 读取失败后的重试也带随机间隔，避免固定 100ms 的规律。
-      Control.wait(randInt(140, 320));
+      // 读取失败后的重试也带随机间隔，避免固定间隔的规律。
+      Control.wait(randInt(200, 500));
       result = run(query, click, clicker);
     }
     if ((result === 'query-error' || result === 'failed') && lastError) {
@@ -723,17 +781,15 @@ var Search = (function () {
   return { probe: probe, waitFor: waitFor, errorMessage: errorMessage };
 })();
 
-// 步骤间停顿：主区间 2–3s，约 12% 概率追加一段更长的“走神”停顿，形成长尾分布。
+// 步骤间停顿：对数正态分布（中位数 3.5s，钳制 2.2–15s），大多数在 2–5s，偶发“走神”长尾。
 function waitBetweenSteps() {
-  var base = 2000 + Math.floor(Math.random() * 1001);
-  if (Math.random() < 0.12) base += 1000 + Math.floor(Math.random() * 2000);
-  Control.wait(base);
+  Control.wait(logNormal(3500, 0.4, 2200, 15000));
 }
 
 function finish(message) {
   Panel.setStatus(message);
   toast(message);
-  Control.wait(4200 + randInt(0, 1600));
+  Control.wait(4500 + randInt(0, 2500));
 }
 
 // 每轮开始前恢复到微信首页；只在确认微信位于前台时执行返回。
@@ -896,7 +952,7 @@ function scanAuthorization() {
     if (mcnReady === 'found') {
       Panel.setStatus('正在点击第一个 MCN 账号…');
       // 页面出现后先停顿一下再操作，避免“秒点”。
-      Control.wait(randInt(1500, 4000));
+      Control.wait(randInt(2000, 5000));
       waitBetweenSteps();
       var login = Search.probe(WeChat.mcnLogin, true, WeChat.clickMcnAccount);
       if (login === 'paused' || login === 'missing') {
@@ -975,14 +1031,27 @@ function finishMcnAuthorization() {
     if (expired === 'error' || expired === 'failed') return { ok: false, message: '读取扫码页面失败' };
     if (expired === 'paused') continue;
     waitBetweenSteps();
-    Panel.setStatus('正在点击“完成”…');
-    var done = Search.probe(WeChat.mcnDone, true);
-    if (done === 'paused' || done === 'missing') {
+    Panel.setStatus('正在左滑返回…');
+    var backed;
+    try {
+      backed = Control.runIfActive(function () {
+        if (Control.isPaused() || Control.isStopped()) return 'paused';
+        return Panel.withHidden(function () {
+          if (Control.isPaused() || Control.isStopped()) return 'paused';
+          // 不再点击“完成”，改为左滑返回手势，更接近人工操作。
+          return Touch.edgeBack() ? 'swiped' : 'failed';
+        });
+      });
+    } catch (error) {
+      if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
+      return { ok: false, message: '左滑返回失败：' + String(error).replace(/\s+/g, ' ').slice(0, 80) };
+    }
+    if (backed === 'paused') {
       Panel.setStatus('等待“完成”…');
       continue;
     }
-    if (done !== 'clicked') return { ok: false, message: Search.errorMessage('点击“完成”失败') };
-    return { ok: true, message: '已点击“完成”，请确认结果' };
+    if (backed !== 'swiped') return { ok: false, message: '左滑返回失败' };
+    return { ok: true, message: '已左滑返回，请确认结果' };
   }
   return { ok: false, message: '未找到“完成”，请检查' };
 }
@@ -1003,9 +1072,11 @@ function switchEntryInSettings() {
         return Panel.withHidden(function () {
           if (Control.isPaused() || Control.isStopped()) return 'paused';
           if (!WeChat.settings()) return 'missing-page';
-          var x = Math.floor(device.width * 0.8);
-          return Touch.swipe(x, Math.floor(device.height * 0.78), x,
-            Math.floor(device.height * 0.32), 600) ? 'swiped' : 'failed';
+          // 起点、终点与时长随机化：右侧栏中下部向上滑到中上部。
+          var x = Math.floor(device.width * (0.6 + Math.random() * 0.25));
+          var y1 = Math.floor(device.height * (0.72 + Math.random() * 0.12));
+          var y2 = Math.floor(device.height * (0.28 + Math.random() * 0.1));
+          return Touch.swipe(x + randInt(-30, 30), y1, x, y2, randInt(560, 760)) ? 'swiped' : 'failed';
         });
       });
     } catch (error) {

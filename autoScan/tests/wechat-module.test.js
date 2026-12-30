@@ -207,17 +207,27 @@ function createHarness(options = {}) {
       return true;
     },
     gesture(duration, ...points) {
-      verifyAction('滑动');
       assert(points.length >= 3, '滑动应沿曲线路径');
-      assert(duration >= 510 && duration <= 690, '滑动时长应带随机抖动');
-      const start = points[0], end = points[points.length - 1];
-      assert(start[1] > end[1] && start[0] > 500 && end[0] > 500, '应在右侧自下向上滑动');
       for (const [x, y] of points) assert(x >= 0 && x <= 1080 && y >= 0 && y <= 2400, '滑动点应在屏幕内');
+      const start = points[0], end = points[points.length - 1];
+      if (start[0] <= 30) {
+        // 左边缘向右滑动：系统返回手势（左滑返回），在完成页执行。
+        verifyAction('左滑返回');
+        assert(duration >= 200 && duration <= 450, '返回手势时长应带随机抖动');
+        assert(end[0] - start[0] >= 200 && Math.abs(end[1] - start[1]) <= 80, '应从左边缘向右滑动');
+        assert.strictEqual(screen, 'mcnDonePage', '返回手势应在完成页执行');
+        backs++;
+        screen = 'inner';
+        return true;
+      }
+      verifyAction('滑动');
+      assert(duration >= 470 && duration <= 915, '滑动时长应带随机抖动');
+      assert(start[1] > end[1] && start[0] > 500 && end[0] > 500, '应在右侧自下向上滑动');
       swipes++; return true;
     },
     press(x, y, duration) {
       assert(x >= 0 && x <= 1080 && y >= 0 && y <= 2400, '按压点应在屏幕内');
-      assert(duration >= 65 && duration <= 145, '按压时长应带随机抖动');
+      assert(duration >= 60 && duration <= 180, '按压时长应带随机抖动');
       let hit = null;
       for (let i = registry.length - 1; i >= 0; i--) {
         const rect = registry[i].bounds();
@@ -261,7 +271,7 @@ const scans = createHarness({qrTypes: ['service', 'mcn']});
 scans.api.init();
 assert.strictEqual(scans.api.scanAuthorization().ok, true);
 assert.strictEqual(scans.api.scanAuthorization().ok, true);
-assert.deepStrictEqual(scans.actions, ['发现', '扫一扫', '允许', '返回', '发现', '扫一扫', 'MCN头像', '完成']);
+assert.deepStrictEqual(scans.actions, ['发现', '扫一扫', '允许', '返回', '发现', '扫一扫', 'MCN头像', '左滑返回']);
 assert.strictEqual(scans.snapshot().creates, 1);
 assert(!scans.snapshot().hidden && scans.snapshot().touchable);
 
@@ -284,9 +294,9 @@ for (let i = 0; i < 3; i++) assert.strictEqual(four.api.scanAuthorization().ok, 
 assert.strictEqual(four.api.switchWeChatAccount().ok, true);
 assert.strictEqual(four.api.scanAuthorization().ok, true);
 assert.deepStrictEqual(four.actions, [
-  '发现', '扫一扫', 'MCN头像', '完成', '返回',
+  '发现', '扫一扫', 'MCN头像', '左滑返回', '返回',
   '发现', '扫一扫', '允许', '返回', '发现', '扫一扫', '允许', '返回',
-  '我', '设置', '滑动', '切换账号', '账号', '发现', '扫一扫', 'MCN头像', '完成'
+  '我', '设置', '滑动', '切换账号', '账号', '发现', '扫一扫', 'MCN头像', '左滑返回'
 ]);
 assert.strictEqual(four.snapshot().creates, 1);
 

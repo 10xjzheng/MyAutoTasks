@@ -151,8 +151,8 @@ assert.strictEqual(resultFor(slowScan, TYPES[0]).status, 'CONFIRMED');
 // 服务端长轮询受总时限约束；超时后（经过冷却）进入下一种类型。
 for (const options of [SHORT, {}]) {
   const pollBudget = options.pollTimeoutMs || 60000;
-  // 默认冷却区间为 20–60s，上限 60s；SHORT 下冷却为 0。
-  const cooldownMax = options.cooldownMaxMs === undefined ? 60000 : options.cooldownMaxMs;
+  // 默认冷却区间为 30–90s，上限 90s；SHORT 下冷却为 0。
+  const cooldownMax = options.cooldownMaxMs === undefined ? 90000 : options.cooldownMaxMs;
   const longPoll = simulate({ types: {
     [TYPES[0]]: [{ statuses: ['WAITING_SCAN'], pollDelay: options.pollTimeoutMs ? 50 : 40000 }]
   } }, options);
@@ -179,10 +179,11 @@ for (const firstAttempt of [
   assert.deepStrictEqual(retried.events.filter(e => e.kind === 'scan' && e.type === TYPES[0]).map(e => e.sessionId),
     ['session-0-1', 'session-0-2']);
   assert(retried.events.some(e => e.kind === 'poll' && e.sessionId === 'session-0-2'));
-  // 失效后重新发码前先停 5–13s，避免立即重试的机械节奏。
+  // 失效后重新发码前先停 8–20s，避免立即重试的机械节奏。
   const firstExpire = retried.events.find(e => (e.kind === 'scan' || e.kind === 'poll') && e.sessionId === 'session-0-1');
   const retryStart = retried.events.find(e => e.kind === 'start' && e.type === TYPES[0] && e.attempt === 2);
-  assert(retryStart.time - firstExpire.time >= 5000, '失效重试前应等待随机延迟');
+  const retryGap = retryStart.time - firstExpire.time;
+  assert(retryGap >= 8000 && retryGap <= 20000, '失效重试前应等待随机延迟');
 }
 
 const repeatedlyExpired = simulate({ types: { [TYPES[0]]: [
