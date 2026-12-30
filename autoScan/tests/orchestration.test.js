@@ -248,6 +248,25 @@ const cooledNextStart = cooled.events.find(e => e.kind === 'start' && e.type ===
 assert(cooledNextStart.time - cooledLastPoll.time >= 700, '两项扫码之间应先冷却');
 assert.strictEqual(resultFor(cooled, TYPES[1]).status, 'CONFIRMED');
 
+// 默认冷却：第 1 项后首次 20–60s，其余任务间（含切号前）30–90s。
+const defaultCooled = simulate({ types: {
+  [TYPES[0]]: [{ statuses: ['CONFIRMED'] }],
+  [TYPES[1]]: [{ statuses: ['CONFIRMED'] }],
+  [TYPES[2]]: [{ statuses: ['CONFIRMED'] }]
+} }, {});
+function gapAfterLastPoll(run, type, nextKind) {
+  const lastPoll = run.events.filter(e => e.kind === 'poll' && e.type === type).pop();
+  const next = run.events.find(e => e.kind === nextKind && e.time > lastPoll.time);
+  assert(next, '冷却后应继续下一步');
+  return next.time - lastPoll.time;
+}
+const firstGap = gapAfterLastPoll(defaultCooled, TYPES[0], 'start');
+const secondGap = gapAfterLastPoll(defaultCooled, TYPES[1], 'start');
+const switchGap = gapAfterLastPoll(defaultCooled, TYPES[2], 'switch');
+assert(firstGap >= 20000 && firstGap <= 60000, '第 1 项后首次冷却应在 20–60s');
+assert(secondGap >= 30000 && secondGap <= 90000, '第 2 项后冷却应在 30–90s');
+assert(switchGap >= 30000 && switchGap <= 90000, '切号前冷却应在 30–90s');
+
 // 第一步返回后立即收到退出，不能继续扫码或发下一张码。
 const stopped = simulate({ stopAfterStart: true, captureError: true });
 if (stopped.error) assert.match(String(stopped.error), /用户退出/);

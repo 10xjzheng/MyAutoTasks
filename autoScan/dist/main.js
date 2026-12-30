@@ -1471,12 +1471,15 @@ function runPlan(deps, options) {
   var retryLimit = options.expiredRetries === 0 ? 0 : positive(options.expiredRetries, 1);
   var cooldownMin = options.cooldownMinMs === undefined ? 30000 : Math.max(0, Math.floor(Number(options.cooldownMinMs) || 0));
   var cooldownMax = options.cooldownMaxMs === undefined ? 90000 : Math.max(cooldownMin, Math.floor(Number(options.cooldownMaxMs) || 0));
+  // 第 1 项后的首次冷却稍短（默认 20–60s），其余冷却仍 30–90s；显式传入冷却区间时统一按传入值。
+  var firstCooldownMin = options.cooldownMinMs === undefined ? 20000 : cooldownMin;
+  var firstCooldownMax = options.cooldownMaxMs === undefined ? 60000 : cooldownMax;
   var results = [], halted = false, haltMessage = '';
 
   // 两项扫码之间的随机冷却：拉长连续登录写操作的间隔，避免背靠背高频操作。
-  function cooldownWait() {
-    if (cooldownMax <= 0) return;
-    var ms = cooldownMin + Math.floor(Math.random() * (cooldownMax - cooldownMin + 1));
+  function cooldownWait(min, max) {
+    if (max <= 0) return;
+    var ms = min + Math.floor(Math.random() * (max - min + 1));
     if (ms > 0) wechat.wait(ms);
   }
 
@@ -1613,7 +1616,8 @@ function runPlan(deps, options) {
       break;
     }
     if (current.status !== 'CONFIRMED') progress(i, current.message || '本项未完成');
-    if (i < PLAN.length - 1) cooldownWait();
+    if (i < PLAN.length - 1) cooldownWait(i === 0 ? firstCooldownMin : cooldownMin,
+      i === 0 ? firstCooldownMax : cooldownMax);
   }
   return { results: results, halted: halted, message: haltMessage };
 }
