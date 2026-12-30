@@ -15,7 +15,7 @@
    | 4 | `MCN_MINGYUAN_PUBLISH_VIDEO` | MCN 机构发布（切号后执行） |
 
 3. 每项任务：`POST /api/agent/scan/start` 发码 → 微信内扫码并识别页面（服务商平台点“允许”，MCN 机构点第一条 MCN 账号头像后左滑返回）→ 长轮询 `GET /api/agent/scan/:sessionId` 直到终态。
-4. 第 3 项与第 4 项之间调用 `switchWeChatAccount()`：设置页左滑找到“切换账号”，选择“当前使用”下方的账号并等待回到首页。
+4. 第 3 项与第 4 项之间调用 `switchWeChatAccount()`：设置页左滑找到“切换账号”，优先点“当前使用”下方的账号并等待回到首页；若超时后页面仍停留在切换账号页（说明没切成功），改点“当前使用”上方的账号再等一次。
 5. 结束：`wechat.finish()` 在悬浮窗与 toast 中展示已确认数量或停止原因。
 
 关键状态处理：

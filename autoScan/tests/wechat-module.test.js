@@ -84,9 +84,17 @@ function createHarness(options = {}) {
   function nameNode(value) {return treeNode(value, 'android.widget.TextView', bounds(220, 400, 700, 460));}
   const currentRow = treeNode('', 'android.widget.LinearLayout', bounds(40, 360, 1040, 560),
     [imageNode(), nameNode('当前账号'), currentMarker]);
+  // 上方账号行：用于模拟点击下方账号未生效后改点上方账号。
+  const prevRow = treeNode('', 'android.widget.LinearLayout', bounds(40, 260, 1040, 360),
+    [imageNode(), nameNode('上方账号')], () => {screen = 'switching'; switchAt = now;});
+  // belowAccountStuck：点击下方账号不触发切换，页面停留在切换账号页。
   const nextRow = treeNode('', 'android.widget.LinearLayout', bounds(40, 560, 1040, 660),
-    [imageNode(), nameNode('下方账号')], () => {screen = 'switching'; switchAt = now;});
-  treeNode('', 'android.widget.LinearLayout', bounds(0, 300, 1080, 1600), [currentRow, nextRow]);
+    [imageNode(), nameNode('下方账号')], () => {
+      if (options.belowAccountStuck) return;
+      screen = 'switching'; switchAt = now;
+    });
+  treeNode('', 'android.widget.LinearLayout', bounds(0, 300, 1080, 1600),
+    options.aboveAccountMissing ? [currentRow, nextRow] : [prevRow, currentRow, nextRow]);
 
   function homeTab(value, constrained) {
     if (screen !== 'home' || !['微信', '通讯录', '发现', '我'].includes(value)) return null;
@@ -377,6 +385,25 @@ assert.strictEqual(switchResult.identityVerified, false);
 assert.deepStrictEqual(switched.actions, ['我', '设置', '滑动', '切换账号', '账号']);
 const failedSwitch = createHarness({switchNeverHome: true}); failedSwitch.api.init();
 assert.strictEqual(failedSwitch.api.switchWeChatAccount().ok, false);
+
+// 点击下方账号后仍停留在切换账号页：改点上方账号（同样是拟人化物理点击）并切号成功。
+const fallback = createHarness({belowAccountStuck: true});
+fallback.api.init();
+const fallbackResult = fallback.api.switchWeChatAccount();
+assert.strictEqual(fallbackResult.ok, true);
+assert.strictEqual(fallback.snapshot().screen, 'home');
+const accountTaps = fallback.pressPoints.filter(p => p[3] === '账号');
+assert.strictEqual(accountTaps.length, 2, '应先点下方账号，再点上方账号');
+assert(accountTaps[1][1] >= 260 && accountTaps[1][1] < 360, '第二次点击应落在上方账号行内');
+assert(fallback.statuses.some(s => s.includes('改点上方账号')), '浮窗应提示改点上方账号');
+
+// 下方账号未切换且上方没有可用账号时，明确报错，不乱点其他控件。
+const noAbove = createHarness({belowAccountStuck: true, aboveAccountMissing: true});
+noAbove.api.init();
+const noAboveResult = noAbove.api.switchWeChatAccount();
+assert.strictEqual(noAboveResult.ok, false);
+assert.match(noAboveResult.message, /上方账号/);
+assert.strictEqual(noAbove.pressPoints.filter(p => p[3] === '账号').length, 1, '找不到上方账号时不能点击其他控件');
 
 const paused = createHarness(); paused.api.init(); paused.pauseUntil(900);
 assert.strictEqual(paused.api.scanAuthorization().ok, true);
