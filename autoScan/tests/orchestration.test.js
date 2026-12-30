@@ -95,14 +95,6 @@ function simulate(spec, options = SHORT) {
       switchWeChatAccount() {
         record('switch');
         return spec.switchResult || { ok: true, identityVerified: false, message: '返回微信首页' };
-      },
-      selectEnterprise(keyword) {
-        const session = sessions[activeSession];
-        assert(typeof keyword === 'string' && keyword, '选择企业必须带企业关键字');
-        record('selectEnterprise', { keyword, type: session && session.type });
-        if (session && session.item.enterpriseDelay) time += session.item.enterpriseDelay;
-        if (session && session.item.enterpriseResult) return session.item.enterpriseResult;
-        return { ok: true, message: '已选择企业“' + keyword + '”' };
       }
     }
   };
@@ -222,47 +214,12 @@ assert(!failedScan.events.some(e => e.kind === 'poll' && e.type === TYPES[0]));
 assert.strictEqual(resultFor(failedScan, TYPES[1]).status, 'CONFIRMED');
 
 // 普通错误继续下一项；账号不匹配则停止，不能再切号或发码。
-for (const status of ['FAILED', 'SUPERSEDED']) {
+for (const status of ['FAILED', 'SUPERSEDED', 'NEED_SELECT_ENTERPRISE']) {
   const failed = simulate({ types: { [TYPES[0]]: [{ statuses: [status] }] } });
   assert.notStrictEqual(resultFor(failed, TYPES[0]).status, 'CONFIRMED');
   assert.strictEqual(failed.sessions['session-0-1'].polls, 1, '终止状态不能继续猜测或重复查询');
   assert.strictEqual(resultFor(failed, TYPES[1]).status, 'CONFIRMED');
 }
-
-// 需要选择企业：按当前扫码类型选择对应企业，选完重新计时并继续轮询直到确认。
-const enterpriseOk = simulate({ types: { [TYPES[0]]: [{
-  statuses: ['NEED_SELECT_ENTERPRISE', 'NEED_SELECT_ENTERPRISE', 'CONFIRMED'], enterpriseDelay: 150
-}] } });
-assert.strictEqual(resultFor(enterpriseOk, TYPES[0]).status, 'CONFIRMED');
-assert.strictEqual(enterpriseOk.sessions['session-0-1'].polls, 3, '选择企业后应继续轮询等待确认');
-assert.deepStrictEqual(enterpriseOk.events.filter(e => e.kind === 'selectEnterprise').map(e => e.keyword),
-  ['明源'], '每次扫码只按类型选择一次企业');
-
-// 橙果类任务选择“橙果”，明源类选择“明源”。
-const enterpriseMap = simulate({ types: { [TYPES[2]]: [{
-  statuses: ['NEED_SELECT_ENTERPRISE', 'CONFIRMED']
-}] } });
-assert.strictEqual(resultFor(enterpriseMap, TYPES[2]).status, 'CONFIRMED');
-assert.deepStrictEqual(enterpriseMap.events.filter(e => e.kind === 'selectEnterprise').map(e => [e.type, e.keyword]),
-  [[TYPES[2], '橙果']]);
-
-// 选择企业失败：本项记为需要选择企业，不再重复查询，继续下一项。
-const enterpriseFail = simulate({ types: { [TYPES[1]]: [{
-  statuses: ['NEED_SELECT_ENTERPRISE'], enterpriseResult: { ok: false, message: '未找到企业选项“明源”' }
-}] } });
-assert.strictEqual(resultFor(enterpriseFail, TYPES[1]).status, 'NEED_SELECT_ENTERPRISE');
-assert.strictEqual(enterpriseFail.sessions['session-1-1'].polls, 1, '选择失败后不能重复查询');
-assert.strictEqual(enterpriseFail.result.halted, false);
-assert.strictEqual(resultFor(enterpriseFail, TYPES[2]).status, 'CONFIRMED');
-
-// 选择企业时出现风控提示：停止整条流程，不再发下一张码。
-const enterpriseRisk = simulate({ types: { [TYPES[1]]: [{
-  statuses: ['NEED_SELECT_ENTERPRISE'],
-  enterpriseResult: { ok: false, code: 'RISK_PAGE', message: '微信出现风险提示（环境异常），已停止' }
-}] } });
-assert.strictEqual(resultFor(enterpriseRisk, TYPES[1]).status, 'RISK_PAGE');
-assert.strictEqual(enterpriseRisk.result.halted, true);
-assert(!enterpriseRisk.events.some(e => e.kind === 'start' && e.type === TYPES[2]));
 
 const mismatch = simulate({ types: { [TYPES[1]]: [{ statuses: ['ACCOUNT_MISMATCH'] }] } });
 assert.strictEqual(mismatch.result.halted, true);

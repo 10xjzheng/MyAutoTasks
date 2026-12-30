@@ -22,7 +22,6 @@ var Config = {
   allowButtonId: 'ioo',
   pageTimeout: 10000,
   mcnPageTimeout: 60000,
-  enterprisePageTimeout: 15000, // 等待“请选择本次授权的企业”页出现的最长时间
   homePollInterval: 1000, // 切号后等待首页的轮询间隔
   homePollJitter: 800,
   switchTimeout: 120000,
@@ -654,29 +653,6 @@ var WeChat = (function () {
     return expired() || mcnPage() ? null : allow();
   }
 
-  // 企业选择页：出现在点击“允许”之后，标题为“请选择本次授权的企业”。
-  function enterprisePage() {
-    return hasText('请选择本次授权的企业');
-  }
-
-  // 企业选择页中按关键字查找选项（企业简称或全称包含关键字），只接受屏幕内的控件。
-  function enterpriseOption(keyword) {
-    if (!keyword || !enterprisePage()) return null;
-    var queries = [textContains(keyword), descContains(keyword)];
-    for (var q = 0; q < queries.length; q++) {
-      var nodes = queries[q].packageName(app).find();
-      for (var i = 0; i < nodes.size(); i++) {
-        var node = nodes.get(i);
-        if (!node) continue;
-        var rect = node.bounds();
-        if (rect.right <= rect.left || rect.bottom <= rect.top || rect.centerX() <= 0 ||
-            rect.centerX() >= device.width || rect.centerY() <= 0 || rect.centerY() >= device.height) continue;
-        return node;
-      }
-    }
-    return null;
-  }
-
   // 只使用处于活跃或焦点状态的应用窗口，避免悬浮窗或后台微信干扰。
   function foregroundPackage() {
     var active = null, focused = null, activeConflict = false, focusedConflict = false;
@@ -746,7 +722,6 @@ var WeChat = (function () {
     switchAccountEntry: switchAccountEntry, currentAccountMarker: currentAccountMarker,
     accountBelowCurrent: accountBelowCurrent, clickAccountRow: clickAccountRow,
     homeReady: homeReady, activeHomeReady: activeHomeReady, scan: scan, allow: allow, providerAllow: providerAllow,
-    enterprisePage: enterprisePage, enterpriseOption: enterpriseOption,
     expired: expired, foregroundPackage: foregroundPackage,
     mcnPage: mcnPage, mcnLogin: mcnLogin, clickMcnAccount: clickMcnAccount,
     mcnDone: mcnDone, mcnDoneOrExpired: mcnDoneOrExpired,
@@ -1104,42 +1079,6 @@ function finishMcnAuthorization() {
   return { ok: false, message: '未找到“完成”，请检查' };
 }
 
-// “允许”后若后端返回需要选择企业：按当前任务对应的关键字，在“请选择本次授权的企业”页点选。
-function selectEnterprise(keyword) {
-  if (!keyword) return { ok: false, message: '当前任务未配置对应企业' };
-  Panel.setStatus('等待选择企业…');
-  var query = function () { return WeChat.enterpriseOption(keyword); };
-  var start = Control.activeNow(), ticks = 0;
-  while (true) {
-    var ready = Search.probe(query, false);
-    if (ready === 'error') return { ok: false, message: Search.errorMessage('读取企业列表失败') };
-    if (ready === 'paused') continue;
-    if (ready === 'found') break;
-    if (Control.activeNow() - start >= Config.enterprisePageTimeout) {
-      var riskAtEnd = detectRiskForWait();
-      return riskAtEnd ?
-        { ok: false, code: 'RISK_PAGE', message: '微信出现风险提示（' + riskAtEnd + '），已停止' } :
-        { ok: false, message: '未找到企业选项“' + keyword + '”' };
-    }
-    ticks++;
-    // 等待页面出现期间同样周期性探测风控提示，命中立即停止。
-    if (ticks % 3 === 0) {
-      var risk = detectRiskForWait();
-      if (risk) return { ok: false, code: 'RISK_PAGE', message: '微信出现风险提示（' + risk + '），已停止' };
-    }
-    Control.wait(pollDelay(ticks));
-  }
-  Panel.setStatus('正在选择企业…');
-  waitBetweenSteps();
-  var picked = Search.probe(query, true);
-  if (picked === 'paused' || picked === 'missing') return { ok: false, message: '企业选项已消失' };
-  if (picked !== 'clicked') {
-    return { ok: false, message: picked === 'error' ? Search.errorMessage('读取企业选项失败') : '点击企业选项失败' };
-  }
-  waitBetweenSteps();
-  return { ok: true, message: '已选择企业“' + keyword + '”' };
-}
-
 function switchEntryInSettings() {
   var swipes = 0;
   while (swipes <= Config.maxSettingsSwipes) {
@@ -1276,7 +1215,6 @@ function init() {
 module.exports = {
   init: init,
   scanAuthorization: scanAuthorization,
-  selectEnterprise: selectEnterprise,
   switchWeChatAccount: switchWeChatAccount,
   setStatus: Panel.setStatus,
   checkpoint: Control.checkpoint,

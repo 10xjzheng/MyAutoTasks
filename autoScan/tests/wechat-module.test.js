@@ -58,15 +58,6 @@ function createHarness(options = {}) {
     text: () => 'MCN账号', desc: () => '', bounds: () => bounds(780, 700, 1000, 800),
     parent: () => mcnRow, clickable: () => false
   };
-  // 企业选择页：标题 + 两个企业选项卡片（标题/全称两行文案），放在屏幕中段避免与其他控件重叠。
-  const enterpriseTitle = {text: () => '请选择本次授权的企业', desc: () => '',
-    bounds: () => bounds(60, 1100, 1020, 1180), clickable: () => false};
-  const enterpriseNodes = [
-    actionNode('深圳市明源云客电子商务有限公司', () => {screen = 'enterpriseDone';}, bounds(120, 1200, 960, 1280)),
-    actionNode('深圳市明源云客电子商务有限公司', () => {screen = 'enterpriseDone';}, bounds(120, 1280, 960, 1340)),
-    actionNode('橙果科技', () => {screen = 'enterpriseDone';}, bounds(120, 1400, 960, 1480)),
-    actionNode('深圳市橙果科技数字营销有限公司', () => {screen = 'enterpriseDone';}, bounds(120, 1480, 960, 1540))
-  ];
 
   function treeNode(name, className, rect, children = [], action) {
     const item = {name, children, parentNode: null, text: () => name || '', desc: () => '',
@@ -119,7 +110,6 @@ function createHarness(options = {}) {
             value === (options.riskText || '环境异常')) return actionNode(value);
         if (kind === 'textContains' && value === '二维码已失效' && screen === 'expired') return actionNode('失效');
         if (kind === 'textContains' && value === '轻触头像登录机构管理平台' && screen === 'mcnList') return actionNode('机构标题');
-        if (kind === 'textContains' && value === '请选择本次授权的企业' && screen === 'enterprise') return enterpriseTitle;
         if (kind === 'textContains' && value === '当前使用' && screen === 'accounts') return currentMarker;
         if (kind === 'className' && value === 'android.widget.TextView' && requiredText === 'MCN账号' && screen === 'mcnList') return mcnMarker;
         if (kind === 'id' && (value === 'ioo' || value === wx + ':id/ioo') && screen === 'service') {
@@ -139,12 +129,7 @@ function createHarness(options = {}) {
         if (screen === 'settings' && value === '切换账号' && swipes >= 1) return actionNode(value, () => {screen = 'accounts';});
         return null;
       },
-      find() {
-        if (kind === 'textContains' && screen === 'enterprise') {
-          return collection(enterpriseNodes.filter(node => node.text().includes(value)));
-        }
-        return collection([]);
-      }
+      find() {return collection([]);}
     };
     return query;
   }
@@ -383,32 +368,6 @@ const riskResult = risky.api.scanAuthorization();
 assert.strictEqual(riskResult.ok, false);
 assert.strictEqual(riskResult.code, 'RISK_PAGE');
 assert(!risky.actions.includes('允许'), '出现风险提示后不应继续点击允许');
-
-// “允许”后的企业选择页：按关键字点选对应企业选项，不命中时不乱点。
-const pickMingyuan = createHarness({startScreen: 'enterprise'});
-pickMingyuan.api.init();
-assert.strictEqual(pickMingyuan.api.selectEnterprise('明源').ok, true);
-assert(pickMingyuan.pressPoints.some(p => p[3] === '深圳市明源云客电子商务有限公司'), '应点击明源企业的选项');
-assert.strictEqual(pickMingyuan.snapshot().screen, 'enterpriseDone');
-
-const pickChengguo = createHarness({startScreen: 'enterprise'});
-pickChengguo.api.init();
-assert.strictEqual(pickChengguo.api.selectEnterprise('橙果').ok, true);
-assert(pickChengguo.pressPoints.some(p => p[3] === '橙果科技'), '应点击橙果企业的选项');
-assert.strictEqual(pickChengguo.snapshot().screen, 'enterpriseDone');
-
-const noMatch = createHarness({startScreen: 'enterprise'});
-noMatch.api.init();
-const noMatchResult = noMatch.api.selectEnterprise('不存在的企业');
-assert.strictEqual(noMatchResult.ok, false);
-assert.strictEqual(noMatch.pressPoints.length, 0, '无匹配企业时不能点击任何选项');
-assert.strictEqual(noMatch.snapshot().screen, 'enterprise');
-assert.strictEqual(createHarness({startScreen: 'enterprise'}).api.selectEnterprise('').ok, false, '未配置企业关键字时应直接失败');
-
-// 等待企业列表期间出现风控提示时立即返回 RISK_PAGE。
-const enterpriseRisk = createHarness({startScreen: 'enterprise', riskScreen: 'enterprise', riskText: '环境异常'});
-enterpriseRisk.api.init();
-assert.strictEqual(enterpriseRisk.api.selectEnterprise('不存在的企业').code, 'RISK_PAGE');
 
 // 切号只说明返回了微信首页，不虚报身份已经验证。
 const switched = createHarness(); switched.api.init();

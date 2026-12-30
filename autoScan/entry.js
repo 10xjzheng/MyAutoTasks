@@ -1,10 +1,9 @@
 // 按账号顺序编排四次扫码；只有接口 CONFIRMED 才视为授权成功。
-// enterprise：后端返回 NEED_SELECT_ENTERPRISE 时，在微信“请选择本次授权的企业”页按该关键字点选。
 var PLAN = [
-  { type: 'MCN_MINGYUAN_DATA_COLLECT', label: 'MCN机构采集', enterprise: '明源' },
-  { type: 'PARTNER_MINGYUAN_DATA_COLLECT', label: '服务商采集一', enterprise: '明源' },
-  { type: 'PARTNER_CHENGGUO_DATA_COLLECT', label: '服务商采集二', enterprise: '橙果' },
-  { type: 'MCN_MINGYUAN_PUBLISH_VIDEO', label: 'MCN机构发布', enterprise: '明源' }
+  { type: 'MCN_MINGYUAN_DATA_COLLECT', label: 'MCN机构采集' },
+  { type: 'PARTNER_MINGYUAN_DATA_COLLECT', label: '服务商采集一' },
+  { type: 'PARTNER_CHENGGUO_DATA_COLLECT', label: '服务商采集二' },
+  { type: 'MCN_MINGYUAN_PUBLISH_VIDEO', label: 'MCN机构发布' }
 ];
 
 function positive(value, fallback) {
@@ -51,7 +50,6 @@ function runPlan(deps, options) {
   function poll(task, index, sessionId) {
     // 服务端长轮询可能耗时 25–35 秒；暂停期间也计入真实的一分钟。
     var deadline = now() + pollTimeout, lastStatus = '';
-    var enterpriseChosen = false;
     while (true) {
       wechat.checkpoint();
       var remaining = deadline - now();
@@ -83,27 +81,10 @@ function runPlan(deps, options) {
         if (status === 'CONFIRMED') return { status: 'CONFIRMED', message: '授权已确认' };
         if (status === 'EXPIRED') return { status: 'EXPIRED', message: '二维码已失效' };
         if (status === 'ACCOUNT_MISMATCH') return { status: status, message: '微信账号与目标不匹配' };
-        if (status === 'FAILED' || status === 'SUPERSEDED') {
-          return { status: status, message: '本次授权未完成' };
+        if (status === 'FAILED' || status === 'SUPERSEDED' || status === 'NEED_SELECT_ENTERPRISE') {
+          return { status: status, message: status === 'NEED_SELECT_ENTERPRISE' ? '接口意外要求选择企业' : '本次授权未完成' };
         }
-        if (status === 'NEED_SELECT_ENTERPRISE') {
-          // 后端要求选择企业：按当前任务对应的企业点选一次，选完刷新查询计时再等确认。
-          if (!enterpriseChosen) {
-            progress(index, '需要选择企业，正在选择' + (task.enterprise || '') + '…');
-            var picked = wechat.selectEnterprise(task.enterprise);
-            wechat.checkpoint();
-            if (picked && picked.code === 'RISK_PAGE') {
-              return { status: 'RISK_PAGE', message: picked.message || '微信出现风险提示' };
-            }
-            if (!picked || !picked.ok) {
-              return { status: 'NEED_SELECT_ENTERPRISE', message: picked && picked.message || '需要选择企业' };
-            }
-            enterpriseChosen = true;
-            // 人工点选耗时不计入查询预算：选完后重新给一轮完整的查询时间。
-            deadline = now() + pollTimeout;
-            progress(index, '已选择企业，等待授权确认');
-          }
-        } else if (status !== 'WAITING_SCAN' && status !== 'SCANNED') {
+        if (status !== 'WAITING_SCAN' && status !== 'SCANNED') {
           return { status: 'STATUS_FAILED', message: '接口返回未知状态' };
         }
       }
