@@ -79,22 +79,33 @@ function createHarness(options = {}) {
     if (action) registry.push(item);
     return item;
   }
+  // 切换账号页：昵称节点 id("dn")，卡片容器 = 昵称.parent().parent()，头像为行内最左侧 ImageView。
+  // 点击头像即触发切号（与真机验证结果一致）。
+  const titleNode = actionNode('切换账号标题');
   const currentMarker = treeNode('当前使用', 'android.widget.TextView', bounds(700, 430, 900, 470));
-  function imageNode() {return treeNode('', 'android.widget.ImageView', bounds(80, 380, 180, 480));}
-  function nameNode(value) {return treeNode(value, 'android.widget.TextView', bounds(220, 400, 700, 460));}
-  const currentRow = treeNode('', 'android.widget.LinearLayout', bounds(40, 360, 1040, 560),
-    [imageNode(), nameNode('当前账号'), currentMarker]);
-  // 上方账号行：用于模拟点击下方账号未生效后改点上方账号。
-  const prevRow = treeNode('', 'android.widget.LinearLayout', bounds(40, 260, 1040, 360),
-    [imageNode(), nameNode('上方账号')], () => {screen = 'switching'; switchAt = now;});
-  // belowAccountStuck：点击下方账号不触发切换，页面停留在切换账号页。
-  const nextRow = treeNode('', 'android.widget.LinearLayout', bounds(40, 560, 1040, 660),
-    [imageNode(), nameNode('下方账号')], () => {
-      if (options.belowAccountStuck) return;
-      screen = 'switching'; switchAt = now;
-    });
-  treeNode('', 'android.widget.LinearLayout', bounds(0, 300, 1080, 1600),
-    options.aboveAccountMissing ? [currentRow, nextRow] : [prevRow, currentRow, nextRow]);
+  const accountNameNodes = [];
+  const rowSwitch = () => {if (!options.clickNoop) {screen = 'switching'; switchAt = now;}};
+  function accountRow(nameText, top, rowOptions = {}) {
+    const children = [];
+    if (!rowOptions.noAvatar) {
+      children.push(treeNode('', 'android.widget.ImageView', bounds(80, top + 20, 180, top + 120), [],
+        rowOptions.avatarAction));
+    }
+    const name = treeNode(nameText, 'android.widget.TextView', bounds(220, top + 40, 700, top + 100));
+    children.push(name);
+    if (rowOptions.current) {
+      children.push(treeNode('当前使用', 'android.widget.TextView', bounds(700, top + 40, 900, top + 80)));
+    }
+    accountNameNodes.push(name);
+    const inner = treeNode('', 'android.widget.LinearLayout', bounds(40, top, 1040, top + 100), children);
+    return treeNode('', 'android.widget.LinearLayout', bounds(40, top, 1040, top + 100), [inner]);
+  }
+  const accountRows = [];
+  if (options.noAvatarRow) accountRows.push(accountRow('无头像账号', 100, {noAvatar: true}));
+  if (!options.onlyCurrentAccount) accountRows.push(accountRow('上方账号', 260, {avatarAction: rowSwitch}));
+  accountRows.push(accountRow('当前账号', 360, {current: true}));
+  if (!options.onlyCurrentAccount) accountRows.push(accountRow('下方账号', 560, {avatarAction: rowSwitch}));
+  treeNode('', 'android.widget.LinearLayout', bounds(0, 80, 1080, 1600), accountRows);
 
   function homeTab(value, constrained) {
     if (screen !== 'home' || !['微信', '通讯录', '发现', '我'].includes(value)) return null;
@@ -112,6 +123,7 @@ function createHarness(options = {}) {
       packageName(pkg) {assert.strictEqual(pkg, wx); scoped = true; return this;},
       boundsInside() {constrained = true; return this;},
       text(value) {requiredText = value; return this;},
+      className(cls) {this.filterClass = cls; return this;},
       findOnce() {
         if (kind === 'id' && value === 'pil') assert.strictEqual(scoped, false);
         if (kind === 'textContains' && options.riskScreen && screen === options.riskScreen &&
@@ -120,6 +132,7 @@ function createHarness(options = {}) {
         if (kind === 'textContains' && value === '轻触头像登录机构管理平台' && screen === 'mcnList') return actionNode('机构标题');
         if (kind === 'textContains' && value === '当前使用' && screen === 'accounts') return currentMarker;
         if (kind === 'className' && value === 'android.widget.TextView' && requiredText === 'MCN账号' && screen === 'mcnList') return mcnMarker;
+        if (kind === 'className' && value === 'android.widget.TextView' && requiredText === '轻触头像以切换账号' && screen === 'accounts') return titleNode;
         if (kind === 'id' && (value === 'ioo' || value === wx + ':id/ioo') && screen === 'service') {
           return actionNode('允许', () => {screen = 'inner';});
         }
@@ -137,7 +150,12 @@ function createHarness(options = {}) {
         if (screen === 'settings' && value === '切换账号' && swipes >= 1) return actionNode(value, () => {screen = 'accounts';});
         return null;
       },
-      find() {return collection([]);}
+      find() {
+        if (kind === 'id' && value === 'dn' && this.filterClass === 'android.widget.TextView' && screen === 'accounts') {
+          return collection(accountNameNodes);
+        }
+        return collection([]);
+      }
     };
     return query;
   }
@@ -386,24 +404,31 @@ assert.deepStrictEqual(switched.actions, ['我', '设置', '滑动', '切换账�
 const failedSwitch = createHarness({switchNeverHome: true}); failedSwitch.api.init();
 assert.strictEqual(failedSwitch.api.switchWeChatAccount().ok, false);
 
-// 点击下方账号后仍停留在切换账号页：改点上方账号（同样是拟人化物理点击）并切号成功。
-const fallback = createHarness({belowAccountStuck: true});
-fallback.api.init();
-const fallbackResult = fallback.api.switchWeChatAccount();
-assert.strictEqual(fallbackResult.ok, true);
-assert.strictEqual(fallback.snapshot().screen, 'home');
-const accountTaps = fallback.pressPoints.filter(p => p[3] === '账号');
-assert.strictEqual(accountTaps.length, 2, '应先点下方账号，再点上方账号');
-assert(accountTaps[1][1] >= 260 && accountTaps[1][1] < 360, '第二次点击应落在上方账号行内');
-assert(fallback.statuses.some(s => s.includes('改点上方账号')), '浮窗应提示改点上方账号');
+// 新方案：从上到下选第一个非当前账号（无头像行与当前账号行被排除），点击其头像一次即可切号。
+const topmost = createHarness({noAvatarRow: true});
+topmost.api.init();
+const topmostResult = topmost.api.switchWeChatAccount();
+assert.strictEqual(topmostResult.ok, true);
+assert.strictEqual(topmost.snapshot().screen, 'home');
+const topTaps = topmost.pressPoints.filter(p => p[3] === '账号');
+assert.strictEqual(topTaps.length, 1, '只点击一次可切换账号头像');
+assert(topTaps[0][1] >= 280 && topTaps[0][1] < 380, '应点击最上方可切换账号的头像');
 
-// 下方账号未切换且上方没有可用账号时，明确报错，不乱点其他控件。
-const noAbove = createHarness({belowAccountStuck: true, aboveAccountMissing: true});
-noAbove.api.init();
-const noAboveResult = noAbove.api.switchWeChatAccount();
-assert.strictEqual(noAboveResult.ok, false);
-assert.match(noAboveResult.message, /上方账号/);
-assert.strictEqual(noAbove.pressPoints.filter(p => p[3] === '账号').length, 1, '找不到上方账号时不能点击其他控件');
+// 只有当前账号时明确报错，不乱点其他控件。
+const onlyCurrent = createHarness({onlyCurrentAccount: true});
+onlyCurrent.api.init();
+const onlyCurrentResult = onlyCurrent.api.switchWeChatAccount();
+assert.strictEqual(onlyCurrentResult.ok, false);
+assert.match(onlyCurrentResult.message, /可切换的账号/);
+assert.strictEqual(onlyCurrent.pressPoints.filter(p => p[3] === '账号').length, 0, '没有可切换账号时不能点击');
+
+// 点击头像后未切成功时，不再改点其他账号，直接等待超时后报错。
+const noop = createHarness({clickNoop: true});
+noop.api.init();
+const noopResult = noop.api.switchWeChatAccount();
+assert.strictEqual(noopResult.ok, false);
+assert.match(noopResult.message, /未返回首页/);
+assert.strictEqual(noop.pressPoints.filter(p => p[3] === '账号').length, 1, '不应再改点其他账号');
 
 const paused = createHarness(); paused.api.init(); paused.pauseUntil(900);
 assert.strictEqual(paused.api.scanAuthorization().ok, true);

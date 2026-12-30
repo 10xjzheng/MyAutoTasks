@@ -25,8 +25,6 @@ var Config = {
   homePollInterval: 1000, // 切号后等待首页的轮询间隔
   homePollJitter: 800,
   switchTimeout: 120000,
-  accountSwitchWaitMin: 2000, // 点击下方账号后随机等待首页出现的下限
-  accountSwitchWaitMax: 8000, // 点击下方账号后随机等待首页出现的上限；超时且仍在切换账号页则改点上方账号
   maxSettingsSwipes: 6,
   maxBackSteps: 12,
   maxForegroundRetries: 5
@@ -448,9 +446,70 @@ var WeChat = (function () {
       descContains('当前使用').packageName(app).findOnce();
   }
 
-  function containsLabel(node, value) {
-    var own = String(node.text() || '') + ' ' + String(node.desc() || '');
-    return own.indexOf(value) >= 0 || !node.findByText(value).empty();
+  // 切换账号页标题：用于确认已进入切换账号页；找不到标题时退回“当前使用”标记。
+  function switchAccountTitle() {
+    return className('android.widget.TextView').text('轻触头像以切换账号').findOnce();
+  }
+  function switchAccountPage() {
+    return switchAccountTitle() || currentAccountMarker();
+  }
+
+  var SWITCH_ACCOUNT_FORBIDDEN = ['当前使用', '添加账号', '添加帐号', '登录', '退出'];
+
+  // 账号卡片里最靠左的 ImageView 视为头像。
+  function switchRowAvatar(row) {
+    var images = row.find(className('android.widget.ImageView'));
+    var best = null, bestX = Infinity;
+    for (var i = 0; images && i < images.size(); i++) {
+      var image = images.get(i), rect = image.bounds();
+      if (rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0) continue;
+      if (rect.centerX() < bestX) { bestX = rect.centerX(); best = image; }
+    }
+    return best;
+  }
+
+  // 枚举切换账号页的账号卡片：昵称节点 id("dn") 向上两级是卡片容器，按屏内从上到下排序。
+  function switchAccountRows() {
+    var rows = [], seen = {};
+    var nodes = id('dn').className('android.widget.TextView').find();
+    for (var i = 0; nodes && i < nodes.size(); i++) {
+      var nameNode = nodes.get(i);
+      var name = String(nameNode.text() || '').trim();
+      if (!name) continue;
+      var row = nameNode.parent();
+      if (row) row = row.parent();
+      if (!row) continue;
+      var rect = row.bounds();
+      var key = [rect.left, rect.top, rect.right, rect.bottom].join(',');
+      if (seen[key]) continue;
+      seen[key] = true;
+      rows.push({ name: name, node: row, bounds: rect });
+    }
+    rows.sort(function (a, b) { return a.bounds.top - b.bounds.top; });
+    return rows;
+  }
+
+  // 从上到下第一个可切换账号的头像：排除含“当前使用/添加账号/登录”等功能行以及无头像的行。
+  function nextSwitchAccount() {
+    var rows = switchAccountRows();
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var joined = row.name;
+      var texts = row.node.find(className('android.widget.TextView'));
+      for (var j = 0; texts && j < texts.size(); j++) {
+        var node = texts.get(j);
+        joined += '|' + String(node.text() || node.desc() || '').trim();
+      }
+      var forbidden = false;
+      for (var k = 0; k < SWITCH_ACCOUNT_FORBIDDEN.length; k++) {
+        if (joined.indexOf(SWITCH_ACCOUNT_FORBIDDEN[k]) >= 0) { forbidden = true; break; }
+      }
+      if (forbidden) continue;
+      var avatar = switchRowAvatar(row.node);
+      if (!avatar) continue;
+      return avatar;
+    }
+    return null;
   }
 
   // 优先点击同一行可访问的头像；头像不可访问时按截图中账号类型的位置计算。
@@ -509,77 +568,6 @@ var WeChat = (function () {
           !(markerWidth >= device.width * 0.45 && markerHeight <= device.height * 0.22))) return 'failed';
     if (Control.isPaused() || Control.isStopped()) return 'paused';
     return Touch.tap(Math.floor(device.width * 0.15), markerY) ? 'clicked' : 'failed';
-  }
-
-  function isAccountRow(node) {
-    var forbidden = ['当前使用', '添加账号', '添加帐号', '其他账号', '其他帐号', '登录', '退出'];
-    for (var i = 0; i < forbidden.length; i++) {
-      if (containsLabel(node, forbidden[i])) return false;
-    }
-    var images = node.find(className('android.widget.ImageView').packageName(app));
-    var texts = node.find(className('android.widget.TextView').packageName(app));
-    if (images.empty()) return false;
-    for (var j = 0; j < texts.size(); j++) {
-      var textNode = texts.get(j);
-      if (String(textNode.text() || textNode.desc() || '').trim()) return true;
-    }
-    return false;
-  }
-
-  // 只接受“当前使用”账号行同侧、同级且形状相近的账号行。
-  // direction > 0 找下方最近行；direction < 0 找上方最近行。
-  function accountSibling(direction) {
-    var marker = currentAccountMarker();
-    if (!marker) return null;
-    var current = marker;
-    for (var depth = 0; current && depth < 8; depth++) {
-      var parent = current.parent();
-      if (!parent) break;
-      var bounds = current.bounds();
-      var width = bounds.right - bounds.left;
-      var height = bounds.bottom - bounds.top;
-      if (width >= device.width * 0.45 && height >= device.height * 0.025 && height <= device.height * 0.35) {
-        var nearest = null, edge = null, ambiguous = false;
-        for (var i = 0; i < parent.childCount(); i++) {
-          var candidate = parent.child(i);
-          if (!candidate) continue;
-          var rect = candidate.bounds();
-          var candidateHeight = rect.bottom - rect.top;
-          var outside = direction > 0 ? rect.top >= bounds.bottom : rect.bottom <= bounds.top;
-          if (!outside || rect.bottom > device.height || rect.top < 0 ||
-              rect.right - rect.left < device.width * 0.45 ||
-              Math.abs(rect.left - bounds.left) > device.width * 0.12 ||
-              candidateHeight < height * 0.5 || candidateHeight > height * 2 ||
-              String(candidate.className()) !== String(current.className())) continue;
-          var key = direction > 0 ? rect.top : rect.bottom;
-          if (edge === null || (direction > 0 ? key < edge : key > edge)) {
-            nearest = candidate;
-            edge = key;
-            ambiguous = false;
-          } else if (key === edge) {
-            ambiguous = true;
-          }
-        }
-        if (nearest) return !ambiguous && isAccountRow(nearest) ? nearest : null;
-      }
-      current = parent;
-    }
-    return null;
-  }
-
-  function accountBelowCurrent() { return accountSibling(1); }
-  function accountAboveCurrent() { return accountSibling(-1); }
-
-  function clickAccountRow(node) {
-    if (Control.isPaused() || Control.isStopped()) return 'paused';
-    var bounds = node.bounds();
-    if (Control.isPaused() || Control.isStopped()) return 'paused';
-    // 优先物理触摸，失败再退回控件点击。
-    if (Touch.tapBounds(bounds)) return 'clicked';
-    if (Control.isPaused() || Control.isStopped()) return 'paused';
-    var clickable = node.clickable();
-    if (Control.isPaused() || Control.isStopped()) return 'paused';
-    return clickable && node.click() ? 'clicked' : 'failed';
   }
 
   function homeReady() {
@@ -728,8 +716,8 @@ var WeChat = (function () {
 
   return { discover: discover, me: me, settings: settings, settingsReady: settingsReady,
     switchAccountEntry: switchAccountEntry, currentAccountMarker: currentAccountMarker,
-    accountBelowCurrent: accountBelowCurrent, accountAboveCurrent: accountAboveCurrent,
-    clickAccountRow: clickAccountRow,
+    switchAccountTitle: switchAccountTitle, switchAccountPage: switchAccountPage,
+    nextSwitchAccount: nextSwitchAccount,
     homeReady: homeReady, activeHomeReady: activeHomeReady, scan: scan, allow: allow, providerAllow: providerAllow,
     expired: expired, foregroundPackage: foregroundPackage,
     mcnPage: mcnPage, mcnLogin: mcnLogin, clickMcnAccount: clickMcnAccount,
@@ -1142,8 +1130,8 @@ function waitForWeChatHome(timeout) {
   return 'timeout';
 }
 
-// 优先选择“当前使用”账号下方的账号；若点击后仍停留在切换账号页，
-// 再改点“当前使用”上方的账号并等待微信首页稳定出现。
+// 进入切换账号页后，从上到下找第一个非当前账号（排除含“当前使用/添加账号/登录”
+// 等功能行和无头像行），点击其头像并等待微信首页稳定出现。
 function switchWeChatAccount() {
   var home = openWeChat();
   if (!home.ok) return home;
@@ -1168,33 +1156,19 @@ function switchWeChatAccount() {
     return { ok: false, message: '未能打开切换账号' };
   }
   waitBetweenSteps();
-  if (Search.waitFor(WeChat.currentAccountMarker, Config.pageTimeout, false) !== 'found') {
-    return { ok: false, message: '未找到当前使用账号' };
+  if (Search.waitFor(WeChat.switchAccountPage, Config.pageTimeout, false) !== 'found') {
+    return { ok: false, message: '未进入切换账号页' };
   }
 
-  Panel.setStatus('正在选择下方账号…');
-  var accountResult = Search.waitFor(WeChat.accountBelowCurrent, Config.pageTimeout, true, WeChat.clickAccountRow);
+  Panel.setStatus('正在选择要切换的账号…');
+  var accountResult = Search.waitFor(WeChat.nextSwitchAccount, Config.pageTimeout, true);
   if (accountResult !== 'clicked') {
     return { ok: false, message: accountResult === 'failed' ? '点击账号失败，请检查悬浮窗' :
-      (accountResult === 'error' ? '读取账号列表失败' : '未找到明确的下方账号') };
+      (accountResult === 'error' ? '读取账号列表失败' : '未找到可切换的账号') };
   }
   waitBetweenSteps();
   Panel.setStatus('等待切换到微信首页…');
-  var homeResult = waitForWeChatHome(randInt(Config.accountSwitchWaitMin, Config.accountSwitchWaitMax));
-  // 超时且仍能看到“当前使用”：说明下方账号没切成功，改点上方账号再试一次。
-  if (homeResult === 'timeout' && Search.probe(WeChat.currentAccountMarker, false) === 'found') {
-    Panel.setStatus('下方账号未切换，改点上方账号…');
-    var aboveResult = Search.waitFor(WeChat.accountAboveCurrent, Config.pageTimeout, true, WeChat.clickAccountRow);
-    if (aboveResult !== 'clicked') {
-      return { ok: false, message: aboveResult === 'failed' ? '点击上方账号失败，请检查悬浮窗' :
-        (aboveResult === 'error' ? '读取账号列表失败' : '未找到明确的上方账号') };
-    }
-    waitBetweenSteps();
-    Panel.setStatus('等待切换到微信首页…');
-    homeResult = waitForWeChatHome();
-  } else if (homeResult === 'timeout') {
-    homeResult = waitForWeChatHome();
-  }
+  var homeResult = waitForWeChatHome();
   if (homeResult !== 'found') {
     return { ok: false, message: homeResult === 'error' ? '读取微信首页失败' : '未返回首页，请检查微信验证' };
   }
