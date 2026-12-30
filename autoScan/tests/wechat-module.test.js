@@ -16,6 +16,7 @@ function createHarness(options = {}) {
   let now = 1700000000000, screen = options.startScreen || 'home', qrAt = 0;
   let switchAt = 0, swipes = 0, backs = 0, launches = 0, creates = 0, waitForCalls = 0;
   let panel = null, hidden = false, touchable = true, status = '', resumeAt = null;
+  let panelPosition = null;
   let qrIndex = 0, simulatedQr = null;
   const statuses = [], actions = [], qrTypes = options.qrTypes || ['service'], pressPoints = [];
   // 可按压的控件登记表：press 按坐标反查目标控件（后登记的优先）。
@@ -29,6 +30,7 @@ function createHarness(options = {}) {
     return {size: () => items.length, get: i => items[i], empty: () => items.length === 0};
   }
   function button() { return {handler: null, click(fn) {this.handler = fn;}}; }
+  function dragView() { return {touchHandler: null, setOnTouchListener(fn) {this.touchHandler = fn;}}; }
   function view(name) {
     return {setText(value) {if (name === 'status') {status = String(value); statuses.push(status);}}};
   }
@@ -181,8 +183,9 @@ function createHarness(options = {}) {
     floaty: {rawWindow() {
       creates++;
       if (options.panelFails) throw Error('悬浮窗不可用');
-      panel = {pauseButton: button(), exitButton: button(), pauseIcon: view('icon'), pauseText: view('pause'),
-        statusText: view('status'), setPosition() {}, setTouchable(value) {touchable = value;},
+      panel = {pauseButton: button(), exitButton: button(), dragIcon: dragView(), statusBar: dragView(),
+        pauseIcon: view('icon'), pauseText: view('pause'),
+        statusText: view('status'), setPosition(x, y) {panelPosition = [x, y];}, setTouchable(value) {touchable = value;},
         setSize(width) {hidden = width === 0;}, close() {}};
       return panel;
     }},
@@ -252,6 +255,15 @@ function createHarness(options = {}) {
   script.runInNewContext(context, {timeout: 3000});
   return {api: context.module.exports, context, statuses, actions, pressPoints,
     pauseUntil(delay) {resumeAt = now + delay; panel.pauseButton.handler();},
+    dragBy(fromY, toY, viewName) {
+      const view = panel[viewName || 'dragIcon'];
+      assert(view && typeof view.touchHandler === 'function', '浮窗应支持触摸拖动');
+      const make = (action, y) => ({getAction: () => action, getRawY: () => y});
+      view.touchHandler(null, make(0, fromY));
+      view.touchHandler(null, make(2, toY));
+      view.touchHandler(null, make(1, toY));
+    },
+    position() {return panelPosition ? panelPosition.slice() : null;},
     snapshot() {return {screen, backs, launches, creates, waitForCalls, hidden, touchable, status, now};}};
 }
 
@@ -265,6 +277,17 @@ assert.strictEqual(lifecycle.snapshot().creates, 1);
 assert.strictEqual(lifecycle.snapshot().waitForCalls, 1);
 assert.throws(() => createHarness({panelFails: true}).api.init(), e => e.code === 'PANEL_ERROR');
 assert.throws(() => createHarness({accessibilityFails: true}).api.init(), e => e.code === 'ACCESSIBILITY_ERROR');
+
+// 悬浮窗可按住图标或状态文字区域上下拖动，x 固定贴左，y 限制在屏幕内。
+const draggable = createHarness();
+draggable.api.init();
+assert.deepStrictEqual(draggable.position(), [0, 432], '浮窗初始位置应在左侧 18% 高度');
+draggable.dragBy(1000, 1300);                 // 向下拖 300px
+assert.deepStrictEqual(draggable.position(), [0, 732], '拖动后浮窗应随手指下移');
+draggable.dragBy(1000, 100, 'statusBar');     // 向上拖出屏幕
+assert.deepStrictEqual(draggable.position(), [0, 0], '向上拖动不能越过屏幕顶部');
+draggable.dragBy(100, 5100);                  // 向下拖出屏幕
+assert.deepStrictEqual(draggable.position(), [0, 2399], '向下拖动不能越过屏幕底部');
 
 // 连续调用共享同一个悬浮窗，第二轮先从上次内页返回首页。
 const scans = createHarness({qrTypes: ['service', 'mcn']});

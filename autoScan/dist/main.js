@@ -261,7 +261,7 @@ var Panel = (function () {
       created = floaty.rawWindow(
       <horizontal gravity="top">
         <vertical w="48dp">
-          <frame w="48dp" h="46dp" bg="#e52c3d50" gravity="center">
+          <frame id="dragIcon" w="48dp" h="46dp" bg="#e52c3d50" gravity="center">
             <text text="🤖" textSize="25sp" gravity="center" />
           </frame>
           <vertical id="pauseButton" w="48dp" h="48dp" bg="#e58c58d3" gravity="center" clickable="true">
@@ -273,12 +273,13 @@ var Panel = (function () {
             <text text="退出" textSize="10sp" textColor="#ffffff" gravity="center" />
           </vertical>
         </vertical>
-        <frame w="160dp" h="46dp" padding="8" bg="#c9222a36" gravity="center_vertical">
+        <frame id="statusBar" w="160dp" h="46dp" padding="8" bg="#c9222a36" gravity="center_vertical">
           <text id="statusText" text="正在准备…" textSize="13sp" textColor="#ffe494" />
         </frame>
       </horizontal>
       );
-      created.setPosition(0, Math.floor(device.height * 0.18));
+      var currentY = Math.floor(device.height * 0.18);
+      created.setPosition(0, currentY);
       window = created;
       window.pauseButton.click(function () {
         Control.toggle();
@@ -288,6 +289,28 @@ var Panel = (function () {
         Control.stop();
         hamibot.exit();
       });
+      // 按住机器人图标或状态文字区域可上下拖动浮窗，位置限制在屏幕内（x 固定贴左边）。
+      var dragStartY = 0, dragWindowY = 0;
+      function bindVerticalDrag(view) {
+        if (!view || typeof view.setOnTouchListener !== 'function') return;
+        view.setOnTouchListener(function (ignored, event) {
+          try {
+            var action = event.getAction();
+            if (action === 0) {          // ACTION_DOWN：记录起点
+              dragStartY = event.getRawY();
+              dragWindowY = currentY;
+            } else if (action === 2) {   // ACTION_MOVE：仅上下移动并钳制在屏幕内
+              var height = typeof created.getHeight === 'function' ? created.getHeight() : 0;
+              var maxY = height > 0 ? Math.max(0, device.height - height) : Math.max(0, device.height - 1);
+              currentY = Math.max(0, Math.min(maxY, Math.round(dragWindowY + event.getRawY() - dragStartY)));
+              created.setPosition(0, currentY);
+            }
+          } catch (error) {}
+          return true;
+        });
+      }
+      bindVerticalDrag(window.dragIcon);
+      bindVerticalDrag(window.statusBar);
       render();
     } catch (error) {
       window = null;
