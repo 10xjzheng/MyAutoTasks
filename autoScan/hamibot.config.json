@@ -2,6 +2,6 @@
   "name": "autoScan",
   "scriptId": "6b2e1307ca3017abb9f10389",
   "fileMark": {
-    "scriptFile": "open-wechat-scan.js"
+    "scriptFile": "dist/main.js"
   }
 }
