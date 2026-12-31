@@ -818,8 +818,9 @@ function finish(message) {
   Control.wait(4500 + randInt(0, 2500));
 }
 
-// 每轮开始前恢复到微信首页；只在确认微信位于前台时执行返回。
-function openWeChat() {
+// 可复用：确保微信在前台并处于首页；不在首页则逐步返回首页，未在前台则启动微信。
+// 每次扫码前、切号前调用，避免流程停留在上一次的微信内页。
+function ensureWeChatHome() {
   Panel.setStatus('正在准备微信首页…');
   var backSteps = 0, launched = false, waitStart = null;
   while (true) {
@@ -882,10 +883,8 @@ function openWeChat() {
   }
 }
 
-// 两种授权流程共用打开微信扫一扫的步骤。
+// 从微信首页进入“发现 → 扫一扫”。
 function openWeChatScanner() {
-  var home = openWeChat();
-  if (!home.ok) return home;
   Panel.setStatus('正在进入发现…');
   var discoverResult = Search.waitFor(WeChat.discover, Config.pageTimeout, true);
   if (discoverResult !== 'clicked') {
@@ -958,8 +957,10 @@ function detectRiskForWait() {
   }
 }
 
-// 根据扫码后出现的控件自动选择授权流程。
+// 根据扫码后出现的控件自动选择授权流程；每次扫码开始先确认回到微信首页。
 function scanAuthorization() {
+  var home = ensureWeChatHome();
+  if (!home.ok) return home;
   var scanner = openWeChatScanner();
   if (!scanner.ok) return scanner;
   Panel.setStatus('等待扫码授权…');
@@ -1139,7 +1140,7 @@ function waitForWeChatHome(timeout) {
 // 进入切换账号页后，从上到下找第一个非当前账号（排除含“当前使用/添加账号/登录”
 // 等功能行和无头像行），点击其头像并等待微信首页稳定出现。
 function switchWeChatAccount() {
-  var home = openWeChat();
+  var home = ensureWeChatHome();
   if (!home.ok) return home;
   Panel.setStatus('正在打开“我”…');
   if (Search.waitFor(WeChat.me, Config.pageTimeout, true) !== 'clicked') {
@@ -1219,6 +1220,7 @@ function init() {
 
 module.exports = {
   init: init,
+  ensureWeChatHome: ensureWeChatHome,
   scanAuthorization: scanAuthorization,
   switchWeChatAccount: switchWeChatAccount,
   setStatus: Panel.setStatus,

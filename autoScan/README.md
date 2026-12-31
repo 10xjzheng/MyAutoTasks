@@ -14,7 +14,7 @@
    | 3 | `PARTNER_CHENGGUO_DATA_COLLECT` | 服务商采集二 |
    | 4 | `MCN_MINGYUAN_PUBLISH_VIDEO` | MCN 机构发布（切号后执行） |
 
-3. 每项任务：`POST /api/agent/scan/start` 发码 → 微信内扫码并识别页面（服务商平台点“允许”，MCN 机构点第一条 MCN 账号头像后左滑返回）→ 长轮询 `GET /api/agent/scan/:sessionId` 直到终态。
+3. 每项任务：`POST /api/agent/scan/start` 发码 → 每次扫码开始先调用 `ensureWeChatHome()`（微信不在前台则启动，不在首页则逐步返回到首页）→ 微信内扫码并识别页面（服务商平台点“允许”，MCN 机构点第一条 MCN 账号头像后左滑返回）→ 长轮询 `GET /api/agent/scan/:sessionId` 直到终态。
 4. 第 3 项与第 4 项之间调用 `switchWeChatAccount()`：设置页左滑找到“切换账号”，在账号列表里从上到下选第一个非当前账号（排除含“当前使用/添加账号/登录”等功能行以及无头像的行），点击其头像并等待回到微信首页。
 5. 结束：`wechat.finish()` 在悬浮窗与 toast 中展示已确认数量或停止原因。
 
