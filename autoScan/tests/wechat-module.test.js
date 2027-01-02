@@ -240,13 +240,19 @@ function createHarness(options = {}) {
       for (const [x, y] of points) assert(x >= 0 && x <= 1080 && y >= 0 && y <= 2400, '滑动点应在屏幕内');
       const start = points[0], end = points[points.length - 1];
       if (start[0] <= 30) {
-        // 左边缘向右滑动：系统返回手势（左滑返回），在完成页执行。
+        // 左边缘向右滑动：系统返回手势（左滑返回），用于 MCN 完成页与回首页。
         verifyAction('左滑返回');
         assert(duration >= 200 && duration <= 450, '返回手势时长应带随机抖动');
         assert(end[0] - start[0] >= 200 && Math.abs(end[1] - start[1]) <= 80, '应从左边缘向右滑动');
-        assert.strictEqual(screen, 'mcnDonePage', '返回手势应在完成页执行');
+        assert.notStrictEqual(screen, 'outside', '不能在其他应用左滑返回');
         backs++;
-        screen = 'inner';
+        if (options.backFails) return false;
+        if (!options.neverReturnHome) {
+          if (screen === 'expired') screen = 'expiredInner';
+          else if (screen === 'expiredInner') screen = 'home';
+          else if (screen === 'home') screen = 'outside';
+          else screen = 'home';
+        }
         return true;
       }
       verifyAction('滑动');
@@ -320,7 +326,7 @@ const scans = createHarness({qrTypes: ['service', 'mcn']});
 scans.api.init();
 assert.strictEqual(scans.api.scanAuthorization().ok, true);
 assert.strictEqual(scans.api.scanAuthorization().ok, true);
-assert.deepStrictEqual(scans.actions, ['发现', '扫一扫', '允许', '返回', '发现', '扫一扫', 'MCN头像', '左滑返回']);
+assert.deepStrictEqual(scans.actions, ['发现', '扫一扫', '允许', '左滑返回', '发现', '扫一扫', 'MCN头像', '左滑返回']);
 assert.strictEqual(scans.snapshot().creates, 1);
 assert(!scans.snapshot().hidden && scans.snapshot().touchable);
 
@@ -343,8 +349,8 @@ for (let i = 0; i < 3; i++) assert.strictEqual(four.api.scanAuthorization().ok, 
 assert.strictEqual(four.api.switchWeChatAccount().ok, true);
 assert.strictEqual(four.api.scanAuthorization().ok, true);
 assert.deepStrictEqual(four.actions, [
-  '发现', '扫一扫', 'MCN头像', '左滑返回', '返回',
-  '发现', '扫一扫', '允许', '返回', '发现', '扫一扫', '允许', '返回',
+  '发现', '扫一扫', 'MCN头像', '左滑返回',
+  '发现', '扫一扫', '允许', '左滑返回', '发现', '扫一扫', '允许', '左滑返回',
   '我', '设置', '滑动', '切换账号', '账号', '发现', '扫一扫', 'MCN头像', '左滑返回'
 ]);
 assert.strictEqual(four.snapshot().creates, 1);

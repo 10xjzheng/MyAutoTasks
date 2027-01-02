@@ -837,7 +837,8 @@ function ensureWeChatHome() {
         if (atHome) return 'home';
         if (backSteps >= Config.maxBackSteps) return 'limit';
         if (Control.isPaused() || Control.isStopped()) return 'paused';
-        return back() ? 'back' : 'failed';
+        // 用左边缘右滑的物理手势返回（带随机弧度/时长），替代裸 back()，避免机械返回触发风控。
+        return Touch.edgeBack() ? 'back' : 'failed';
       });
     } catch (error) {
       if (Control.isStopped() || /Interrupted/.test(String(error))) throw error;
