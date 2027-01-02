@@ -75,6 +75,8 @@ function createHarness(options = {}) {
   let productStartedAt = null, productDone = false, rewardClaimed = false, stuckPanelUsed = false;
   let panelHiddenTop = options.panelHiddenTop || 0;
   let panelSwallowed = false; // 首次在任务面板上滑被页面吞掉（内容不变），模拟真机手势未生效
+  let panelFailSwipes = options.panelFailSwipes || 0; // 前 N 次面板上滑手势执行失败（gesture 返回 false，列表不动）
+  let panelBlankUntil = -1, panelBlankTriggered = false; // 面板顶部下滑触发下拉刷新：期间读不到任务行
   // 页面浏览完成计时（默认 7 秒）；原地滑动浏览场景用 detailMs 控制任务何时完成。
   const detailMs = options.detailMs || 7000;
 
@@ -413,8 +415,10 @@ function createHarness(options = {}) {
             action: () => { panelCloses++; go('farmHome'); }})
         ]);
       case 'panel': {
-        const card = options.signCard ? [signCardSpec(state.rows[0])] : [];
-        const listRows = options.signCard ? state.rows.slice(1) : state.rows;
+        const panelBlank = !!options.panelBlankMs && now < panelBlankUntil;
+        const card = options.signCard && !panelBlank ? [signCardSpec(state.rows[0])] : [];
+        const listRows = panelBlank ? [] :
+          (options.signCard ? state.rows.slice(1) : state.rows);
         const visibleRows = options.scrollablePanel
           ? listRows.slice(panelHiddenTop, options.panelWindow ? panelHiddenTop + options.panelWindow : listRows.length)
           : listRows;
@@ -799,6 +803,11 @@ function createHarness(options = {}) {
         if (screen === 'productDetail' || screen === 'videoDetail' || screen === 'detailLanding') productSwipes++;
         if (BROWSE_SCREENS.indexOf(screen) >= 0) browseSwipeTimes.push(now);
         if (screen === 'answerPopup' || screen === 'answerResult') answerSwipes++;
+        if (screen === 'panel' && options.scrollablePanel && panelFailSwipes > 0) {
+          // 手势执行失败：列表不动，模拟真机滑动手势被系统/页面吞掉返回 false。
+          panelFailSwipes--;
+          return false;
+        }
         if (screen === 'panel' && options.scrollablePanel) {
           const maxTop = Math.max(0, state.rows.length - (options.panelWindow || 1));
           if (options.panelSwallowFirstSwipe && !panelSwallowed) panelSwallowed = true;
@@ -807,7 +816,14 @@ function createHarness(options = {}) {
       } else {
         assert(end[1] > start[1], '滑动应自下向上或自上向下');
         downSwipes++;
-        if (screen === 'panel' && options.scrollablePanel && panelHiddenTop > 0) panelHiddenTop--;
+        if (screen === 'panel' && options.scrollablePanel) {
+          if (panelHiddenTop > 0) panelHiddenTop--;
+          else if (options.panelBlankMs && !panelBlankTriggered) {
+            // 面板在顶部继续下滑触发下拉刷新：任务行暂时读不到，稍后恢复。
+            panelBlankTriggered = true;
+            panelBlankUntil = now + options.panelBlankMs;
+          }
+        }
       }
       return true;
     },
@@ -1401,6 +1417,53 @@ function assertNoCountdownStatus(harness, label) {
       swallowed.logs.findIndex(l => l.includes('已滑动到底部')),
     '应完成任务后再确认到底部');
   assert(swallowed.actions.includes('每日签到按钮'), '应点击找到的签到任务');
+}
+
+// ---------- 场景15d：任务列表下拉刷新期间读取为空，不误判“已到底部”提前切换账号 ----------
+{
+  const refreshed = createHarness({
+    scrollablePanel: true,
+    panelWindow: 3,
+    panelBlankMs: 3000,
+    rows: [
+      {title: '已完成任务1', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务2', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务3', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '每日签到', subtitle: '签到领肥料', current: 0, total: 1, buttonText: '去签到', action: 'sign'},
+      {title: '已完成任务4', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务5', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务6', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'}
+    ]
+  });
+  assert.strictEqual(lastToast(refreshed), '完成 1/1 个任务', '下拉刷新空读后应继续查找并完成任务');
+  assert(refreshed.logs.some(l => l.includes('任务列表暂时读取为空')), '应记录空读等待重试日志');
+  const doneIndex = refreshed.logs.findIndex(l => l.includes('任务完成：每日签到'));
+  const bottomIndex = refreshed.logs.findIndex(l => l.includes('已滑动到底部'));
+  assert(doneIndex >= 0 && bottomIndex > doneIndex, '空读期间不能提前判定到底部并切换账号');
+  assert(refreshed.actions.includes('每日签到按钮'), '应点击找到的签到任务');
+}
+
+// ---------- 场景15e：上滑手势连续执行失败时不误判“已到底部”，继续上滑找到任务 ----------
+{
+  const failedSwipes = createHarness({
+    scrollablePanel: true,
+    panelWindow: 3,
+    panelFailSwipes: 2,
+    rows: [
+      {title: '已完成任务1', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务2', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务3', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务4', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '每日签到', subtitle: '签到领肥料', current: 0, total: 1, buttonText: '去签到', action: 'sign'},
+      {title: '已完成任务5', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务6', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务7', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'}
+    ]
+  });
+  assert.strictEqual(lastToast(failedSwipes), '完成 1/1 个任务', '手势失败后应继续上滑查找而不是判定到底部');
+  assert(failedSwipes.logs.some(l => l.includes('手势无效不计入到底部确认')), '应记录手势失败不计入到底部确认');
+  assert(failedSwipes.logs.some(l => l.includes('上滑 4 次后找到任务：每日签到')), '手势恢复后应继续上滑找到任务');
+  assert(failedSwipes.actions.includes('每日签到按钮'), '应点击找到的签到任务');
 }
 
 // ---------- 场景12：初始化失败 ----------

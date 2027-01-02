@@ -2181,7 +2181,7 @@ var DONE_BUTTONS = ['已完成', '已领取', '已做完', '已结束', '明日�
 // 仅这 4 类任务的动作按钮可执行；“去逛逛/继续逛”等跨应用、逛其它 App/小程序的入口一律不做。
 var ACTIONABLE_BUTTONS = ['去完成', '去领取', '去签到', '去答题', '去浏览', '去搜索', '去查看', '待领取'];
 
-var MAX_PANEL_SWIPES = 12;   // 任务面板最多上滑次数
+var MAX_PANEL_SWIPES = 20;   // 任务面板最多上滑次数
 var MAX_LANDING_STEPS = 5;   // 浏览落地页最多跳转步数
 
 function fail(message) {
@@ -2271,6 +2271,41 @@ function kindLabel(kind) {
   return kind;
 }
 
+// 读取任务列表可见行（空读保护）：不能把“读不到行”当成“列表已到底部”。
+// - 当前不在任务列表（弹层/返回手势带走页面）时先 returnToTaskPanel 回到任务列表再读；
+// - 仍在任务列表但读不到行（下拉刷新/加载动画/节点暂不可用）时按轮询间隔等待后重读。
+// 返回 { ok: true, rows } 或 { ok: false, code: 'PANEL' | 'EMPTY', rows: [] }。
+function readPanelRows(env, reason) {
+  var ui = env.ui, farm = env.farm;
+  var tries = 6;
+  for (var i = 0; i < tries; i++) {
+    ui.Control.checkpoint();
+    var rows = farm.readRows();
+    if (rows && rows.length) return { ok: true, rows: rows };
+    var onPanel = true;
+    if (typeof farm.isTaskPanel === 'function') {
+      try {
+        onPanel = farm.isTaskPanel();
+      } catch (error) {
+        rethrowFatal(error);
+        onPanel = true;
+      }
+    }
+    if (!onPanel) {
+      ui.Log.warn((reason || '读取任务列表') + '时不在任务列表，重新打开任务列表');
+      if (typeof farm.returnToTaskPanel !== 'function') return { ok: false, code: 'PANEL', rows: [] };
+      var back = farm.returnToTaskPanel();
+      if (!back || !back.ok) return { ok: false, code: 'PANEL', rows: [] };
+      continue;
+    }
+    if (i < tries - 1) {
+      ui.Log.warn('任务列表暂时读取为空（' + (reason || '读取任务列表') + '），等待页面刷新后重读（第 ' + (i + 1) + ' 次）');
+      ui.Control.wait(ui.pollDelay(i));
+    }
+  }
+  return { ok: false, code: 'EMPTY', rows: [] };
+}
+
 // 解释一行任务为何不执行，写入日志便于排查任务识别/跳过规则。
 function skipDetail(row) {
   if (DONE_BUTTONS.indexOf(row.buttonText) >= 0) return '按钮已完成[' + row.buttonText + ']';
@@ -2296,7 +2331,12 @@ function scrollPanelToTop(env, initialSignature) {
     ui.waitListStep();
     ui.Control.checkpoint();
     farm.guard();
-    var next = panelSignature(farm.readRows());
+    var read = readPanelRows(env, '下滑回顶');
+    if (!read.ok) {
+      ui.Log.warn('下滑回顶时任务列表无法读取（' + read.code + '），停止回顶');
+      return;
+    }
+    var next = panelSignature(read.rows);
     if (next === signature) {
       stuck++;
       if (stuck >= 2) return;
@@ -2327,11 +2367,16 @@ function findRowByTitle(env, title, currentRows) {
   if (found) return found;
   ui.Log.info('按标题查找任务行：当前屏未找到「' + title + '」（可见 ' + rows.length + ' 行），回顶后上滑查找');
   scrollPanelToTop(env, panelSignature(rows));
-  var signature = '', stuck = 0;
+  var signature = '', stuck = 0, hasBase = false, lastSwipeOk = false;
   for (var swipes = 0; swipes <= MAX_PANEL_SWIPES; swipes++) {
     ui.Control.checkpoint();
     farm.guard();
-    rows = farm.readRows();
+    var read = readPanelRows(env, '按标题查找任务行');
+    if (!read.ok) {
+      ui.Log.warn('按标题查找任务行时任务列表无法读取（' + read.code + '）：' + title);
+      return null;
+    }
+    rows = read.rows;
     found = rowByTitle(rows, title);
     if (found) {
       if (swipes > 0) ui.Log.info('上滑 ' + swipes + ' 次后找到任务行：' + title);
@@ -2342,20 +2387,26 @@ function findRowByTitle(env, title, currentRows) {
       ui.Log.info('未能找到任务行：' + title + '（已上滑 ' + swipes + ' 次，已达上限）');
       return null;
     }
-    if (next === signature) {
-      stuck++;
-      if (stuck >= 2) {
-        ui.Log.info('未能找到任务行：' + title + '（已上滑 ' + swipes + ' 次，列表到底）');
-        return null;
+    // 只有“上滑手势执行成功且列表内容没变化”才累计到底部确认：
+    // 首次读取只建立基准；手势失败（lastSwipeOk=false）时内容不变是预期内的，不据此判到底部。
+    if (hasBase && lastSwipeOk) {
+      if (next === signature) {
+        stuck++;
+        if (stuck >= 2) {
+          ui.Log.info('未能找到任务行：' + title + '（已上滑 ' + swipes + ' 次，列表到底）');
+          return null;
+        }
+        ui.Log.info('上滑后任务列表没有变化，再上滑一次确认是否已到底部');
+      } else {
+        stuck = 0;
       }
-      ui.Log.info('上滑后任务列表没有变化，再上滑一次确认是否已到底部');
-    } else {
-      stuck = 0;
     }
+    hasBase = true;
     signature = next;
     ui.Log.info('上滑查找任务行（第 ' + (swipes + 1) + ' 次）');
     var moved = farm.swipeUp();
-    if (moved !== 'swiped') ui.Log.warn('上滑查找未执行：' + moved);
+    lastSwipeOk = moved === 'swiped';
+    if (!lastSwipeOk) ui.Log.warn('上滑查找未执行：' + moved + '，手势无效不计入到底部确认');
     ui.waitListStep();
   }
   return null;
@@ -2407,16 +2458,29 @@ function findNext(env, accept) {
     }
   }
   if (popup.closed) ui.Log.info('农场弹窗已关闭，继续查找任务');
-  var rows = farm.readRows();
+  env.lastFind = '';
+  var read = readPanelRows(env, '查找任务');
+  if (!read.ok) {
+    ui.Log.warn('查找任务时任务列表无法读取（' + read.code + '），不判定已到底部');
+    env.lastFind = read.code === 'EMPTY' ? 'empty' : 'panel';
+    return null;
+  }
+  var rows = read.rows;
   var task = pick(rows);
   if (task) return task;
   ui.Log.info('当前屏幕没有可执行任务（可见 ' + rows.length + ' 行），开始回顶/上滑查找');
   scrollPanelToTop(env, panelSignature(rows));
-  var signature = '', swipes = 0, stuck = 0;
+  var signature = '', swipes = 0, stuck = 0, hasBase = false, lastSwipeOk = false;
   while (true) {
     ui.Control.checkpoint();
     farm.guard();
-    rows = farm.readRows();
+    read = readPanelRows(env, '上滑查找任务');
+    if (!read.ok) {
+      ui.Log.warn('上滑查找任务时任务列表无法读取（' + read.code + '），不判定已到底部');
+      env.lastFind = read.code === 'EMPTY' ? 'empty' : 'panel';
+      return null;
+    }
+    rows = read.rows;
     task = pick(rows);
     if (task) {
       if (swipes > 0) ui.Log.info('上滑 ' + swipes + ' 次后找到任务：' + task.title);
@@ -2425,24 +2489,33 @@ function findNext(env, accept) {
     var next = panelSignature(rows);
     if (swipes >= MAX_PANEL_SWIPES) {
       ui.Log.info('已上滑 ' + swipes + ' 次仍未找到可执行任务（已达上限）');
+      env.lastFind = 'limit';
       return null;
     }
-    if (next === signature) {
-      // 滑动后内容没变可能是单次手势被页面吞掉/卡住，再上滑一次确认；连续两次不变才算到底部。
-      stuck++;
-      if (stuck >= 2) {
-        ui.Log.info('任务列表已滑动到底部，没有更多可执行任务（已上滑 ' + swipes + ' 次）');
-        return null;
+    // 只有“上滑手势执行成功且列表内容没变化”才累计到底部确认：
+    // 首次读取只建立基准（之前 signature 为空时，空读/首屏都会被误判成“没有变化”）；
+    // 手势失败（lastSwipeOk=false）时内容不变是预期内的，不据此判到底部。
+    if (hasBase && lastSwipeOk) {
+      if (next === signature) {
+        // 滑动后内容没变可能是单次手势被页面吞掉/卡住，再上滑一次确认；连续两次不变才算到底部。
+        stuck++;
+        if (stuck >= 2) {
+          ui.Log.info('任务列表已滑动到底部，没有更多可执行任务（已上滑 ' + swipes + ' 次）');
+          env.lastFind = 'bottom';
+          return null;
+        }
+        ui.Log.info('上滑后任务列表没有变化，再上滑一次确认是否已到底部');
+      } else {
+        stuck = 0;
       }
-      ui.Log.info('上滑后任务列表没有变化，再上滑一次确认是否已到底部');
-    } else {
-      stuck = 0;
     }
+    hasBase = true;
     signature = next;
     swipes++;
     ui.Log.info('上滑翻找任务（第 ' + swipes + ' 次）');
     var moved = farm.swipeUp();
-    if (moved !== 'swiped') ui.Log.warn('上滑翻找任务未执行：' + moved);
+    lastSwipeOk = moved === 'swiped';
+    if (!lastSwipeOk) ui.Log.warn('上滑翻找任务未执行：' + moved + '，手势无效不计入到底部确认');
     ui.waitListStep();
   }
 }
@@ -3477,6 +3550,7 @@ var Config = {
   maxTasksPerRun: 20,        // 单次运行最多执行任务数（每个账号）；多轮任务（如“搜一搜 x/11”）需多次执行，留足余量
   maxAttemptsPerTask: 2,     // 同一任务连续失败最多重试次数（成功不计数，风控/限流中断不计数）
   maxSwitchAccounts: 10,     // 单次运行最多切换账号次数，防止账号列表异常时死循环
+  maxPanelRetries: 3,        // 任务列表连续读取为空/打不开时，不切账号、等待后重试的最大次数
   cooldownMedian: 900,       // 任务间冷却（对数正态，毫秒，钳制 0.5–1.8s）
   cooldownSigma: 0.5,
   cooldownMin: 500,
@@ -3504,7 +3578,7 @@ function summaryText(result) {
 function run() {
   var env = { ui: ui, farm: farm };
   var records = [], attempts = {}, failures = {}, limitRetries = 0, riskRetries = 0, prepared = false, needRecover = false;
-  var executedAccounts = {}, switches = 0, accountTasks = 0;
+  var executedAccounts = {}, switches = 0, accountTasks = 0, panelRetries = 0;
   var panelReady = false; // 上一个任务结束后已确认停留在任务列表，无需再执行打开步骤
 
   var finished = '';
@@ -3542,6 +3616,19 @@ function run() {
         return (failures[candidate.title] || 0) < Config.maxAttemptsPerTask;
       });
       if (!task) {
+        // 任务列表读取为空/打不开不等于“没有更多任务”：不切换账号，稍等后重试，
+        // 避免刷新/加载卡顿把当前账号还有的任务漏掉后直接切号。
+        if (env.lastFind === 'empty' || env.lastFind === 'panel') {
+          panelRetries++;
+          if (panelRetries <= Config.maxPanelRetries) {
+            ui.Log.warn('任务列表暂时无法读取（' + env.lastFind + '），不切换账号，稍后重试（第 ' + panelRetries + ' 次）');
+            panelReady = false;
+            ui.Control.wait(ui.randInt(3000, 5000));
+            continue;
+          }
+          ui.Log.warn('任务列表连续读取失败（' + env.lastFind + '），放弃当前账号查找');
+        }
+        panelRetries = 0;
         // 任务列表没有可执行任务：切换账号继续；所有账号都执行过则终止。
         if (switches >= Config.maxSwitchAccounts) {
           finished = '已达账号切换上限';
@@ -3567,6 +3654,7 @@ function run() {
         continue;
       }
       attempts[task.title] = (attempts[task.title] || 0) + 1;
+      panelRetries = 0;
       accountTasks++;
       ui.Log.step('开始任务', task.title + '（第 ' + attempts[task.title] + ' 次）');
       var outcome = tasks.execute(env, task);

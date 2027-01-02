@@ -8,6 +8,7 @@ var Config = {
   maxTasksPerRun: 20,        // 单次运行最多执行任务数（每个账号）；多轮任务（如“搜一搜 x/11”）需多次执行，留足余量
   maxAttemptsPerTask: 2,     // 同一任务连续失败最多重试次数（成功不计数，风控/限流中断不计数）
   maxSwitchAccounts: 10,     // 单次运行最多切换账号次数，防止账号列表异常时死循环
+  maxPanelRetries: 3,        // 任务列表连续读取为空/打不开时，不切账号、等待后重试的最大次数
   cooldownMedian: 900,       // 任务间冷却（对数正态，毫秒，钳制 0.5–1.8s）
   cooldownSigma: 0.5,
   cooldownMin: 500,
@@ -35,7 +36,7 @@ function summaryText(result) {
 function run() {
   var env = { ui: ui, farm: farm };
   var records = [], attempts = {}, failures = {}, limitRetries = 0, riskRetries = 0, prepared = false, needRecover = false;
-  var executedAccounts = {}, switches = 0, accountTasks = 0;
+  var executedAccounts = {}, switches = 0, accountTasks = 0, panelRetries = 0;
   var panelReady = false; // 上一个任务结束后已确认停留在任务列表，无需再执行打开步骤
 
   var finished = '';
@@ -73,6 +74,19 @@ function run() {
         return (failures[candidate.title] || 0) < Config.maxAttemptsPerTask;
       });
       if (!task) {
+        // 任务列表读取为空/打不开不等于“没有更多任务”：不切换账号，稍等后重试，
+        // 避免刷新/加载卡顿把当前账号还有的任务漏掉后直接切号。
+        if (env.lastFind === 'empty' || env.lastFind === 'panel') {
+          panelRetries++;
+          if (panelRetries <= Config.maxPanelRetries) {
+            ui.Log.warn('任务列表暂时无法读取（' + env.lastFind + '），不切换账号，稍后重试（第 ' + panelRetries + ' 次）');
+            panelReady = false;
+            ui.Control.wait(ui.randInt(3000, 5000));
+            continue;
+          }
+          ui.Log.warn('任务列表连续读取失败（' + env.lastFind + '），放弃当前账号查找');
+        }
+        panelRetries = 0;
         // 任务列表没有可执行任务：切换账号继续；所有账号都执行过则终止。
         if (switches >= Config.maxSwitchAccounts) {
           finished = '已达账号切换上限';
@@ -98,6 +112,7 @@ function run() {
         continue;
       }
       attempts[task.title] = (attempts[task.title] || 0) + 1;
+      panelRetries = 0;
       accountTasks++;
       ui.Log.step('开始任务', task.title + '（第 ' + attempts[task.title] + ' 次）');
       var outcome = tasks.execute(env, task);
