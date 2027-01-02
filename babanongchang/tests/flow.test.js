@@ -74,6 +74,7 @@ function createHarness(options = {}) {
   let signSwallowed = false, browseSwallowed = false, answerSwallowed = false, switchSwallowed = false;
   let productStartedAt = null, productDone = false, rewardClaimed = false, stuckPanelUsed = false;
   let panelHiddenTop = options.panelHiddenTop || 0;
+  let panelSwallowed = false; // 首次在任务面板上滑被页面吞掉（内容不变），模拟真机手势未生效
   // 页面浏览完成计时（默认 7 秒）；原地滑动浏览场景用 detailMs 控制任务何时完成。
   const detailMs = options.detailMs || 7000;
 
@@ -414,7 +415,9 @@ function createHarness(options = {}) {
       case 'panel': {
         const card = options.signCard ? [signCardSpec(state.rows[0])] : [];
         const listRows = options.signCard ? state.rows.slice(1) : state.rows;
-        const visibleRows = options.scrollablePanel ? listRows.slice(panelHiddenTop) : listRows;
+        const visibleRows = options.scrollablePanel
+          ? listRows.slice(panelHiddenTop, options.panelWindow ? panelHiddenTop + options.panelWindow : listRows.length)
+          : listRows;
         const rowNodes = visibleRows.map((row, index) =>
           rowSpec(row, index + (options.scrollablePanel ? panelHiddenTop : 0) + (options.signCard ? 1 : 0),
             options.signCard ? 300 : 0));
@@ -797,8 +800,9 @@ function createHarness(options = {}) {
         if (BROWSE_SCREENS.indexOf(screen) >= 0) browseSwipeTimes.push(now);
         if (screen === 'answerPopup' || screen === 'answerResult') answerSwipes++;
         if (screen === 'panel' && options.scrollablePanel) {
-          const maxTop = Math.max(0, state.rows.length - 1);
-          if (panelHiddenTop < maxTop) panelHiddenTop++;
+          const maxTop = Math.max(0, state.rows.length - (options.panelWindow || 1));
+          if (options.panelSwallowFirstSwipe && !panelSwallowed) panelSwallowed = true;
+          else if (panelHiddenTop < maxTop) panelHiddenTop++;
         }
       } else {
         assert(end[1] > start[1], '滑动应自下向上或自上向下');
@@ -1342,6 +1346,61 @@ function assertNoCountdownStatus(harness, label) {
   assert.strictEqual(lastToast(scrolled), '完成 1/1 个任务', '应回到列表顶部找到上方可执行任务');
   assert(scrolled.snapshot().downSwipes >= 2, '当前屏无任务时应先向下滑动回到顶部');
   assert(scrolled.actions.includes('每日签到按钮'), '应点击上方签到按钮');
+}
+
+// ---------- 场景15b：长任务列表首屏无任务时持续上滑到底部找到任务；全部完成后再确认到底部才切换账号 ----------
+{
+  const rows = [
+    {title: '已完成任务1', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+    {title: '已完成任务2', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+    {title: '已完成任务3', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+    {title: '已完成任务4', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+    {title: '已完成任务5', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+    {title: '已完成任务6', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+    {title: '已完成任务7', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+    {title: '底部每日签到', subtitle: '签到领肥料', current: 0, total: 1, buttonText: '去签到', action: 'sign'},
+    {title: '已完成任务8', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'}
+  ];
+  const long = createHarness({scrollablePanel: true, panelWindow: 3, rows});
+  assert.strictEqual(lastToast(long), '完成 1/1 个任务', '长列表应持续上滑找到底部可执行任务');
+  assert(long.logs.some(l => l.includes('上滑 5 次后找到任务：底部每日签到')),
+    '应连续上滑多次到底部任务所在屏才找到任务');
+  assert(long.logs.some(l => l.includes('任务列表已滑动到底部，没有更多可执行任务')),
+    '全部任务完成并确认到底部后才判定无任务');
+  assert(long.logs.filter(l => l.includes('上滑翻找任务（第 1 次）')).length === 2,
+    '找到任务后再次找任务应重新从头扫描（并确认到底部）');
+  assert(long.logs.some(l => l.includes('上滑后任务列表没有变化，再上滑一次确认是否已到底部')),
+    '到底部前应先再上滑一次确认');
+  assert(long.actions.includes('底部每日签到按钮'), '应点击底部签到任务');
+}
+
+// ---------- 场景15c：首次上滑被页面吞掉（内容没变化）时不提前切换账号，再上滑确认后继续查找 ----------
+{
+  const swallowed = createHarness({
+    scrollablePanel: true,
+    panelWindow: 3,
+    panelSwallowFirstSwipe: true,
+    rows: [
+      {title: '已完成任务1', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务2', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务3', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '每日签到', subtitle: '签到领肥料', current: 0, total: 1, buttonText: '去签到', action: 'sign'},
+      {title: '已完成任务4', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务5', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务6', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'},
+      {title: '已完成任务7', subtitle: '', current: 1, total: 1, buttonText: '已完成', action: 'skip'}
+    ]
+  });
+  assert.strictEqual(lastToast(swallowed), '完成 1/1 个任务', '上滑被吞后应再上滑继续查找，而不是直接切换账号');
+  assert(swallowed.logs.some(l => l.includes('上滑后任务列表没有变化，再上滑一次确认是否已到底部')),
+    '第一次上滑内容没变化时应再上滑一次确认');
+  assert(swallowed.logs.some(l => l.includes('上滑 2 次后找到任务：每日签到')),
+    '重新上滑生效后应找到任务');
+  assert(swallowed.logs.findIndex(l => l.includes('任务完成：每日签到')) >= 0 &&
+    swallowed.logs.findIndex(l => l.includes('任务完成：每日签到')) <
+      swallowed.logs.findIndex(l => l.includes('已滑动到底部')),
+    '应完成任务后再确认到底部');
+  assert(swallowed.actions.includes('每日签到按钮'), '应点击找到的签到任务');
 }
 
 // ---------- 场景12：初始化失败 ----------

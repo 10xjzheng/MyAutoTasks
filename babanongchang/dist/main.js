@@ -2181,7 +2181,7 @@ var DONE_BUTTONS = ['已完成', '已领取', '已做完', '已结束', '明日�
 // 仅这 4 类任务的动作按钮可执行；“去逛逛/继续逛”等跨应用、逛其它 App/小程序的入口一律不做。
 var ACTIONABLE_BUTTONS = ['去完成', '去领取', '去签到', '去答题', '去浏览', '去搜索', '去查看', '待领取'];
 
-var MAX_PANEL_SWIPES = 8;    // 任务面板最多上滑次数
+var MAX_PANEL_SWIPES = 12;   // 任务面板最多上滑次数
 var MAX_LANDING_STEPS = 5;   // 浏览落地页最多跳转步数
 
 function fail(message) {
@@ -2258,8 +2258,12 @@ function kindOf(task) {
 
 // ---------- 任务列表读取 ----------
 
+// 可见列表内容签名：标题 + 按钮 + 行位置。带上行位置后，即使滑动后可见行标题不变
+// （只滚动了半行/部分行），签名也会变化，不会误判“已到底部”。
 function panelSignature(rows) {
-  return rows.map(function (row) { return row.rawTitle + '|' + row.buttonText; }).join(';');
+  return rows.map(function (row) {
+    return row.rawTitle + '|' + row.buttonText + '|' + Math.round(row.top || 0);
+  }).join(';');
 }
 
 function kindLabel(kind) {
@@ -2275,24 +2279,31 @@ function skipDetail(row) {
   return '未匹配4类任务';
 }
 
-// 把任务列表滚回顶部：向下滑动直到面板内容不再变化（说明已到顶部），
+// 把任务列表滚回顶部：向下滑动直到面板内容连续两次不再变化（说明已到顶部），
 // 避免列表停留在下方时只往上滑、漏掉上方可执行任务。
+// 单次滑动可能被页面吞掉/卡住导致内容未变化，只判一次会误以为已到顶部，因此需再次滑动确认。
 function scrollPanelToTop(env, initialSignature) {
   var ui = env.ui, farm = env.farm;
   if (typeof farm.swipeDown !== 'function') return;
-  var signature = initialSignature || '';
+  var signature = initialSignature || '', stuck = 0;
   for (var i = 0; i < MAX_PANEL_SWIPES; i++) {
     ui.Log.info('向下滑动回列表顶部（第 ' + (i + 1) + ' 次）');
     var moved = farm.swipeDown();
     if (moved !== 'swiped') {
       ui.Log.warn('下滑回顶未执行：' + moved);
-      return;
+      continue;
     }
     ui.waitListStep();
     ui.Control.checkpoint();
     farm.guard();
     var next = panelSignature(farm.readRows());
-    if (next === signature) return;
+    if (next === signature) {
+      stuck++;
+      if (stuck >= 2) return;
+      ui.Log.info('下滑后任务列表没有变化，再下滑一次确认是否已到顶部');
+    } else {
+      stuck = 0;
+    }
     signature = next;
   }
 }
@@ -2316,7 +2327,7 @@ function findRowByTitle(env, title, currentRows) {
   if (found) return found;
   ui.Log.info('按标题查找任务行：当前屏未找到「' + title + '」（可见 ' + rows.length + ' 行），回顶后上滑查找');
   scrollPanelToTop(env, panelSignature(rows));
-  var signature = '';
+  var signature = '', stuck = 0;
   for (var swipes = 0; swipes <= MAX_PANEL_SWIPES; swipes++) {
     ui.Control.checkpoint();
     farm.guard();
@@ -2327,14 +2338,24 @@ function findRowByTitle(env, title, currentRows) {
       return found;
     }
     var next = panelSignature(rows);
-    if (swipes === MAX_PANEL_SWIPES || next === signature) {
-      ui.Log.info('未能找到任务行：' + title + '（已上滑 ' + swipes + ' 次，列表到底）');
+    if (swipes === MAX_PANEL_SWIPES) {
+      ui.Log.info('未能找到任务行：' + title + '（已上滑 ' + swipes + ' 次，已达上限）');
       return null;
+    }
+    if (next === signature) {
+      stuck++;
+      if (stuck >= 2) {
+        ui.Log.info('未能找到任务行：' + title + '（已上滑 ' + swipes + ' 次，列表到底）');
+        return null;
+      }
+      ui.Log.info('上滑后任务列表没有变化，再上滑一次确认是否已到底部');
+    } else {
+      stuck = 0;
     }
     signature = next;
     ui.Log.info('上滑查找任务行（第 ' + (swipes + 1) + ' 次）');
     var moved = farm.swipeUp();
-    if (moved === 'failed') return null;
+    if (moved !== 'swiped') ui.Log.warn('上滑查找未执行：' + moved);
     ui.waitListStep();
   }
   return null;
@@ -2391,7 +2412,7 @@ function findNext(env, accept) {
   if (task) return task;
   ui.Log.info('当前屏幕没有可执行任务（可见 ' + rows.length + ' 行），开始回顶/上滑查找');
   scrollPanelToTop(env, panelSignature(rows));
-  var signature = '', swipes = 0;
+  var signature = '', swipes = 0, stuck = 0;
   while (true) {
     ui.Control.checkpoint();
     farm.guard();
@@ -2407,14 +2428,21 @@ function findNext(env, accept) {
       return null;
     }
     if (next === signature) {
-      ui.Log.info('任务列表已无更多可执行任务（已上滑 ' + swipes + ' 次）');
-      return null;
+      // 滑动后内容没变可能是单次手势被页面吞掉/卡住，再上滑一次确认；连续两次不变才算到底部。
+      stuck++;
+      if (stuck >= 2) {
+        ui.Log.info('任务列表已滑动到底部，没有更多可执行任务（已上滑 ' + swipes + ' 次）');
+        return null;
+      }
+      ui.Log.info('上滑后任务列表没有变化，再上滑一次确认是否已到底部');
+    } else {
+      stuck = 0;
     }
     signature = next;
     swipes++;
     ui.Log.info('上滑翻找任务（第 ' + swipes + ' 次）');
     var moved = farm.swipeUp();
-    if (moved === 'failed') return null;
+    if (moved !== 'swiped') ui.Log.warn('上滑翻找任务未执行：' + moved);
     ui.waitListStep();
   }
 }
